@@ -94,11 +94,11 @@ bool begin() {
     if (!m5::In_I2C.readRegister(kAddr, 0x87, &mfr, 1, kFreq)) return false;
     if (part != 0x92 || mfr != 0x05) return false;
     bool ok = m5::In_I2C.writeRegister8(kAddr, 0x81, 0x00, kFreq) && // PS standby
-              m5::In_I2C.writeRegister8(kAddr, 0x82, 0x7F, kFreq) && // 60kHz, 100%, 100mA
-              m5::In_I2C.writeRegister8(kAddr, 0x83, 0x0F, kFreq) && // 15 pulses
+              m5::In_I2C.writeRegister8(kAddr, 0x82, 0x7B, kFreq) && // 60kHz, 100%, 50mA (less glass crosstalk)
+              m5::In_I2C.writeRegister8(kAddr, 0x83, 0x08, kFreq) && // 8 pulses
               m5::In_I2C.writeRegister8(kAddr, 0x84, 0x00, kFreq) && // 50ms rate
               m5::In_I2C.writeRegister8(kAddr, 0x80, 0x00, kFreq) && // ALS standby
-              m5::In_I2C.writeRegister8(kAddr, 0x81, 0x27, kFreq);   // PS active, x64 gain, sat flag
+              m5::In_I2C.writeRegister8(kAddr, 0x81, 0x23, kFreq);   // PS active, x16 gain, sat flag
     sOk = ok;
     return ok;
 }
@@ -133,6 +133,9 @@ static uint32_t sGestureLatchUntilMs = 0;
 static uint8_t  sLatchedGesture = 0;
 static uint32_t sShakeUntilMs = 0;
 static bool     sProxWasNear = false;
+static float    sProxBaseline = 0.0f;
+static bool     sProxCalibrated = false;
+static uint32_t sProxCooldownUntilMs = 0;
 
 // Non-blocking sound chime queue
 struct NoteStep { uint16_t freq; uint16_t durMs; uint32_t delayAfterMs; };
@@ -486,23 +489,36 @@ static void updatePetBehaviors(uint32_t now) {
         }
     }
 
-    // 4. Proximity wave detection (LTR-553)
+    // 4. Proximity wave detection (LTR-553) with auto-baseline, hysteresis & cooldown
     static uint32_t lastProxMs = 0;
     if (now - lastProxMs >= 100) {
         lastProxMs = now;
         sProxRaw = ltr553::readPs();
-        bool isNear = (sProxRaw > 280);
-        if (isNear && !sProxWasNear && sPetMode) {
-            sLastInteractionMs = now;
-            if (sFace.expr == EXPR_SLEEPY || sFace.expr == EXPR_NEUTRAL) {
-                setTemporaryMood(EXPR_SURPRISED, 2000);
-                sLedR = 60; sLedG = 220; sLedB = 255; sLedEffect = LED_BREATHE;
-                playSoundPreset(SND_SURPRISED);
-                startAnimation(ANIM_CURIOUS);
-                setSpeech("Ooh, hello!", 2000);
+        if (!sProxCalibrated) {
+            if (now > 1000) {
+                sProxBaseline = static_cast<float>(sProxRaw);
+                sProxCalibrated = true;
             }
+        } else {
+            float delta = static_cast<float>(sProxRaw) - sProxBaseline;
+            // Track slow ambient/crosstalk drift only when clearly not near
+            if (!sProxWasNear && delta < 120.0f) {
+                sProxBaseline = sProxBaseline * 0.96f + static_cast<float>(sProxRaw) * 0.04f;
+            }
+            bool isNear = sProxWasNear ? (delta > 120.0f) : (delta > 280.0f);
+            if (isNear && !sProxWasNear && sPetMode && now >= sProxCooldownUntilMs) {
+                sProxCooldownUntilMs = now + 6000;
+                sLastInteractionMs = now;
+                if (sFace.expr == EXPR_SLEEPY || sFace.expr == EXPR_NEUTRAL) {
+                    setTemporaryMood(EXPR_SURPRISED, 2000);
+                    sLedR = 60; sLedG = 220; sLedB = 255; sLedEffect = LED_BREATHE;
+                    playSoundPreset(SND_SURPRISED);
+                    startAnimation(ANIM_CURIOUS);
+                    setSpeech("Ooh, hello!", 2000);
+                }
+            }
+            sProxWasNear = isNear;
         }
-        sProxWasNear = isNear;
     }
 
     // 5. Periodic mood revert, sleepiness, blinking & idle glances
