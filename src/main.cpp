@@ -4,6 +4,11 @@
 #include <USBHID.h>
 #include <USBVendor.h>
 #include <esp32-hal-tinyusb.h>
+
+extern "C" {
+uint32_t tud_vendor_n_available(uint8_t idx);
+uint32_t tud_vendor_n_read(uint8_t idx, void* buffer, uint32_t bufsize);
+}
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <cmath>
@@ -667,23 +672,28 @@ static void sendHidTelemetry(uint32_t now) {
 static void pollVendorUsb() {
     static uint8_t rxBuf[1 + kPayloadSize];
     static size_t rxPos = 0;
+    uint8_t tmp[64];
 
-    while (sVendor.available() > 0) {
-        int b = sVendor.read();
-        if (b < 0) break;
+    // Read directly from TinyUSB's vendor RX FIFO (Arduino-ESP32 4.0 USBVendor.cpp
+    // has a C++-mangled tud_vendor_rx_cb bug, so sVendor.available() stays 0).
+    while (tud_vendor_n_available(0) > 0) {
+        uint32_t n = tud_vendor_n_read(0, tmp, sizeof(tmp));
+        if (n == 0) break;
         sVendorPeerActive = true;
-        uint8_t byteVal = static_cast<uint8_t>(b);
-        if (rxPos == 0) {
-            if (byteVal != kVendorMagic) continue; // Resync to magic byte
-            rxBuf[rxPos++] = byteVal;
-        } else {
-            rxBuf[rxPos++] = byteVal;
-            if (rxPos == sizeof(rxBuf)) {
-                OutPacket pkt{};
-                memcpy(pkt.data, rxBuf + 1, kPayloadSize);
-                rxPos = 0;
-                if (pkt.data[0] != 0x00) { // 0x00 = ping/keepalive
-                    handleHidPacket(pkt);
+        for (uint32_t i = 0; i < n; ++i) {
+            uint8_t byteVal = tmp[i];
+            if (rxPos == 0) {
+                if (byteVal != kVendorMagic) continue; // Resync to magic byte
+                rxBuf[rxPos++] = byteVal;
+            } else {
+                rxBuf[rxPos++] = byteVal;
+                if (rxPos == sizeof(rxBuf)) {
+                    OutPacket pkt{};
+                    memcpy(pkt.data, rxBuf + 1, kPayloadSize);
+                    rxPos = 0;
+                    if (pkt.data[0] != 0x00) { // 0x00 = ping/keepalive
+                        handleHidPacket(pkt);
+                    }
                 }
             }
         }
@@ -720,7 +730,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan HID v0.1.5", 3000);
+    setSpeech("StackChan HID v0.1.6", 3000);
 }
 
 void loop() {
