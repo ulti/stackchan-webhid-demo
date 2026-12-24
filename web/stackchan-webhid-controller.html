@@ -1,0 +1,544 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>StackChan WebHID Controller</title>
+<style>
+  :root {
+    --bg: #0b0f17;
+    --card: #141b29;
+    --card-border: #233049;
+    --accent: #4cc9f0;
+    --pink: #ff6b9d;
+    --green: #38e59a;
+    --text: #e8eef8;
+    --muted: #8a9bb8;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0;
+    padding: 12px;
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    max-width: 640px;
+    margin-inline: auto;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  h1 { font-size: 1.15rem; margin: 0; display: flex; align-items: center; gap: 8px; }
+  .dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: #556278; display: inline-block;
+  }
+  .dot.ok { background: var(--green); box-shadow: 0 0 10px var(--green); }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--card-border);
+    border-radius: 14px;
+    padding: 12px;
+    margin-bottom: 12px;
+  }
+  .card h2 {
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+    margin: 0 0 10px 0;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  button {
+    background: #1e2940;
+    color: var(--text);
+    border: 1px solid #2e3f5e;
+    border-radius: 10px;
+    padding: 9px 12px;
+    font-size: 0.9rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: transform 0.06s, background 0.15s;
+  }
+  button:active { transform: scale(0.96); }
+  button.primary { background: #1c5df2; border-color: #3b7bff; }
+  button.danger { background: #6b1d2f; border-color: #a12b45; }
+  button.active { background: #1e4d6b; border-color: var(--accent); color: #fff; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+
+  #pad {
+    width: 100%;
+    height: 190px;
+    background: radial-gradient(circle at center, #1b2842 0%, #0e1422 100%);
+    border: 1px solid #2d4066;
+    border-radius: 12px;
+    position: relative;
+    touch-action: none;
+    overflow: hidden;
+    margin-bottom: 10px;
+  }
+  #pad::before, #pad::after {
+    content: "";
+    position: absolute;
+    background: rgba(255,255,255,0.07);
+    pointer-events: none;
+  }
+  #pad::before { left: 50%; top: 0; width: 1px; height: 100%; }
+  #pad::after  { top: 50%; left: 0; height: 1px; width: 100%; }
+  #puck {
+    width: 38px; height: 38px;
+    border-radius: 50%;
+    background: rgba(76, 201, 240, 0.35);
+    border: 2px solid var(--accent);
+    position: absolute;
+    left: 50%; top: 50%;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    box-shadow: 0 0 16px rgba(76,201,240,0.45);
+  }
+  #actualPuck {
+    width: 14px; height: 14px;
+    border-radius: 50%;
+    background: var(--pink);
+    position: absolute;
+    left: 50%; top: 50%;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    opacity: 0.85;
+  }
+
+  .stat-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .stat {
+    background: #0e1422;
+    border: 1px solid #1e2a42;
+    border-radius: 10px;
+    padding: 8px;
+  }
+  .stat .k { font-size: 0.7rem; color: var(--muted); }
+  .stat .v { font-size: 1rem; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+
+  .bar-wrap { background: #0d1320; border-radius: 6px; height: 10px; overflow: hidden; margin-top: 4px; }
+  .bar { height: 100%; width: 0%; background: var(--accent); transition: width 0.08s; }
+  .bar.pink { background: var(--pink); }
+  .bar.green { background: var(--green); }
+
+  input[type="text"] {
+    flex: 1;
+    background: #0e1422;
+    color: var(--text);
+    border: 1px solid #2c3d5e;
+    border-radius: 10px;
+    padding: 9px 10px;
+    font-size: 0.9rem;
+  }
+  input[type="range"] { width: 100%; accent-color: var(--accent); }
+  input[type="color"] {
+    width: 44px; height: 38px; border: none; border-radius: 8px;
+    background: transparent; cursor: pointer;
+  }
+  .warn {
+    background: #2b1d12;
+    border: 1px solid #7d4a1b;
+    color: #ffd19c;
+    border-radius: 10px;
+    padding: 10px;
+    font-size: 0.85rem;
+    margin-bottom: 12px;
+    display: none;
+  }
+  #log {
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 0.72rem;
+    color: var(--muted);
+    background: #090d16;
+    border-radius: 8px;
+    padding: 8px;
+    max-height: 90px;
+    overflow-y: auto;
+    word-break: break-all;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1><span class="dot" id="statusDot"></span> StackChan WebHID</h1>
+  <div class="row">
+    <button id="btnConnect" class="primary">Connect USB HID</button>
+  </div>
+</header>
+
+<div id="warnBox" class="warn"></div>
+
+<!-- Head Control -->
+<div class="card">
+  <h2>
+    <span>Head Control (Pan / Tilt)</span>
+    <span id="angleReadout">Yaw 0.0° · Pitch 22.0°</span>
+  </h2>
+  <div id="pad">
+    <div id="actualPuck" title="Actual servo feedback"></div>
+    <div id="puck" title="Target"></div>
+  </div>
+  <div class="row">
+    <button onclick="goHome()">Home</button>
+    <button onclick="sendAnim(1)">Nod</button>
+    <button onclick="sendAnim(2)">Shake No</button>
+    <button onclick="sendAnim(3)">Wiggle</button>
+    <button onclick="sendAnim(4)">Pet Bob</button>
+    <button id="btnTorque" class="active" onclick="toggleTorque()">Torque: ON</button>
+    <button id="btnPet" class="active" onclick="togglePet()">Pet Mode: ON</button>
+  </div>
+</div>
+
+<!-- Face & Speech -->
+<div class="card">
+  <h2><span>Face & Expressions</span><span id="affectionLabel">Affection: 50%</span></h2>
+  <div class="grid-4" style="margin-bottom:10px" id="exprButtons">
+    <button data-expr="0" class="active">😐 Neutral</button>
+    <button data-expr="1">😊 Happy</button>
+    <button data-expr="7">😍 Love</button>
+    <button data-expr="5">😮 Surprised</button>
+    <button data-expr="4">😴 Sleepy</button>
+    <button data-expr="6">😵 Dizzy</button>
+    <button data-expr="2">😢 Sad</button>
+    <button data-expr="3">😠 Angry</button>
+  </div>
+  <div style="margin-bottom:10px">
+    <label style="font-size:0.78rem;color:var(--muted)">Mouth Open: <span id="mouthVal">0%</span></label>
+    <input type="range" id="mouthSlider" min="0" max="100" value="0" />
+  </div>
+  <div class="row">
+    <input type="text" id="speechInput" maxlength="29" placeholder="Say something on screen..." />
+    <button class="primary" onclick="sendSpeech()">Say</button>
+    <button onclick="clearSpeech()">Clear</button>
+  </div>
+</div>
+
+<!-- LEDs & Sounds -->
+<div class="card">
+  <h2><span>Body LEDs & Sounds</span></h2>
+  <div class="row" style="margin-bottom:10px">
+    <input type="color" id="ledColor" value="#288cff" />
+    <button onclick="sendLeds(0)">Solid</button>
+    <button onclick="sendLeds(2)">Breathe</button>
+    <button onclick="sendLeds(1)">Rainbow</button>
+    <button onclick="sendLeds(3)">Off</button>
+  </div>
+  <div class="grid-4">
+    <button onclick="sendSound(1)">🎵 Happy</button>
+    <button onclick="sendSound(2)">🐱 Purr</button>
+    <button onclick="sendSound(3)">❗ Chirp</button>
+    <button onclick="sendSound(4)">💤 Sigh</button>
+  </div>
+</div>
+
+<!-- Live Sensor Telemetry -->
+<div class="card">
+  <h2><span>Live Sensors (Input Report ID 2)</span><span id="gestureBadge">—</span></h2>
+  <div class="stat-grid">
+    <div class="stat">
+      <div class="k">Top Touch (F/M/B)</div>
+      <div class="v" id="vTouch">0 / 0 / 0</div>
+      <div class="bar-wrap"><div class="bar pink" id="bTouch"></div></div>
+    </div>
+    <div class="stat">
+      <div class="k">Proximity</div>
+      <div class="v" id="vProx">0</div>
+      <div class="bar-wrap"><div class="bar" id="bProx"></div></div>
+    </div>
+    <div class="stat">
+      <div class="k">Battery</div>
+      <div class="v" id="vBatt">—</div>
+      <div class="bar-wrap"><div class="bar green" id="bBatt"></div></div>
+    </div>
+  </div>
+  <div class="stat-grid">
+    <div class="stat"><div class="k">Accel X (g)</div><div class="v" id="vAx">0.00</div></div>
+    <div class="stat"><div class="k">Accel Y (g)</div><div class="v" id="vAy">0.00</div></div>
+    <div class="stat"><div class="k">Accel Z (g)</div><div class="v" id="vAz">1.00</div></div>
+  </div>
+  <div id="log">Not connected. Plug StackChan via USB-C and tap "Connect USB HID".</div>
+</div>
+
+<!-- Firmware Download -->
+<div class="card">
+  <h2><span>Firmware Image (CoreS3 + StackChan Base)</span><span>ESP32-S3 · 0x0</span></h2>
+  <div class="row" style="margin-bottom:8px">
+    <a href="./stackchan-webhid-pet-demo.bin" download="stackchan-webhid-pet-demo.bin" style="text-decoration:none">
+      <button class="primary" type="button">⬇ Download stackchan-webhid-pet-demo.bin</button>
+    </a>
+  </div>
+  <div style="font-size:0.78rem;color:var(--muted);line-height:1.45">
+    Merged factory image (bootloader + partitions + app). Flash at offset <b>0x0</b> (<b>ESP32-S3</b>, DIO, 80 MHz, 16 MB).<br />
+    <b>Download Mode:</b> Plug USB-C into the base port, hold <b>RST</b> (next to microSD) for ~3s until the green LED lights up, then release.
+  </div>
+</div>
+
+<script>
+const REPORT_OUT = 1;
+const REPORT_IN  = 2;
+const PAYLOAD_LEN = 31;
+
+let device = null;
+let curExpr = 0;
+let curMouth = 0;
+let petMode = true;
+let torqueOn = true;
+let lastHeadSend = 0;
+
+const $ = id => document.getElementById(id);
+
+function showWarn(msg) {
+  const b = $('warnBox');
+  b.textContent = msg;
+  b.style.display = 'block';
+}
+
+function logLine(msg) {
+  $('log').textContent = msg;
+}
+
+if (!('hid' in navigator)) {
+  showWarn('WebHID (navigator.hid) is not available here. Make sure you are using Chrome 158+ on Android 17+ (or desktop Chrome/Edge) over HTTPS or localhost.');
+}
+
+async function sendOut(bytes) {
+  if (!device || !device.opened) return;
+  const buf = new Uint8Array(PAYLOAD_LEN);
+  buf.set(bytes.slice(0, PAYLOAD_LEN));
+  try {
+    await device.sendReport(REPORT_OUT, buf);
+  } catch (e) {
+    logLine('sendReport error: ' + e.message);
+  }
+}
+
+function setI16(arr, offset, val) {
+  const v = Math.round(val) & 0xFFFF;
+  arr[offset] = v & 0xFF;
+  arr[offset + 1] = (v >> 8) & 0xFF;
+}
+
+function setU16(arr, offset, val) {
+  const v = Math.max(0, Math.round(val)) & 0xFFFF;
+  arr[offset] = v & 0xFF;
+  arr[offset + 1] = (v >> 8) & 0xFF;
+}
+
+// Connect / Disconnect
+$('btnConnect').addEventListener('click', async () => {
+  if (device && device.opened) {
+    await device.close();
+    device = null;
+    updateConnUi(false);
+    return;
+  }
+  try {
+    const devs = await navigator.hid.requestDevice({
+      filters: [{ usagePage: 0xFF00 }]
+    });
+    if (!devs.length) return;
+    device = devs[0];
+    if (!device.opened) await device.open();
+    device.addEventListener('inputreport', onInputReport);
+    updateConnUi(true);
+    logLine(`Connected: ${device.productName} (VID 0x${device.vendorId.toString(16)}, PID 0x${device.productId.toString(16)})`);
+  } catch (e) {
+    logLine('Connect failed: ' + e.message);
+  }
+});
+
+navigator.hid?.addEventListener('disconnect', e => {
+  if (device && e.device === device) {
+    device = null;
+    updateConnUi(false);
+    logLine('Device disconnected.');
+  }
+});
+
+function updateConnUi(connected) {
+  $('statusDot').className = connected ? 'dot ok' : 'dot';
+  $('btnConnect').textContent = connected ? 'Disconnect' : 'Connect USB HID';
+  $('btnConnect').className = connected ? 'danger' : 'primary';
+}
+
+// Parse Input Report ID 2 (Telemetry)
+function onInputReport(event) {
+  if (event.reportId !== REPORT_IN) return;
+  const dv = event.data;
+  if (dv.byteLength < 31) return;
+
+  const seq   = dv.getUint8(0);
+  const flags = dv.getUint8(1);
+  const expr  = dv.getUint8(2);
+  const aff   = dv.getUint8(3);
+  const yaw   = dv.getInt16(4, true);   // 0.1 deg
+  const pitch = dv.getInt16(6, true);   // 0.1 deg
+  const tF    = dv.getUint8(8);
+  const tM    = dv.getUint8(9);
+  const tB    = dv.getUint8(10);
+  const gest  = dv.getUint8(11);
+  const prox  = dv.getUint16(12, true);
+  const ax    = dv.getInt16(14, true) / 1000;
+  const ay    = dv.getInt16(16, true) / 1000;
+  const az    = dv.getInt16(18, true) / 1000;
+  const battV = dv.getUint16(20, true) / 1000;
+  const battI = dv.getInt16(22, true);
+
+  petMode = !!(flags & 1);
+  torqueOn = !!(flags & 2);
+  $('btnPet').textContent = `Pet Mode: ${petMode ? 'ON' : 'OFF'}`;
+  $('btnPet').className = petMode ? 'active' : '';
+  $('btnTorque').textContent = `Torque: ${torqueOn ? 'ON' : 'OFF'}`;
+  $('btnTorque').className = torqueOn ? 'active' : '';
+
+  $('angleReadout').textContent = `Yaw ${(yaw/10).toFixed(1)}° · Pitch ${(pitch/10).toFixed(1)}°`;
+  $('affectionLabel').textContent = `Affection: ${aff}%`;
+
+  // Update actual servo feedback puck
+  const px = 50 - (yaw / 1280) * 45;
+  const py = 95 - ((pitch - 50) / 800) * 90;
+  $('actualPuck').style.left = `${Math.max(5, Math.min(95, px))}%`;
+  $('actualPuck').style.top  = `${Math.max(5, Math.min(95, py))}%`;
+
+  $('vTouch').textContent = `${tF} / ${tM} / ${tB}`;
+  $('bTouch').style.width = `${Math.min(100, ((tF + tM + tB) / 9) * 100)}%`;
+
+  $('vProx').textContent = prox;
+  $('bProx').style.width = `${Math.min(100, (prox / 1200) * 100)}%`;
+
+  $('vBatt').textContent = `${battV.toFixed(2)}V (${battI}mA)`;
+  const battPct = Math.max(0, Math.min(100, ((battV - 3.3) / 0.9) * 100));
+  $('bBatt').style.width = `${battPct}%`;
+
+  $('vAx').textContent = ax.toFixed(2);
+  $('vAy').textContent = ay.toFixed(2);
+  $('vAz').textContent = az.toFixed(2);
+
+  const gNames = ['Idle', 'Top Tap!', 'Pet Forward ♥', 'Pet Back ♥'];
+  const shakeStr = (flags & (1 << 5)) ? ' · SHAKE!' : '';
+  $('gestureBadge').textContent = (gNames[gest] || 'Idle') + shakeStr;
+
+  logLine(`RX #${seq} | expr=${expr} aff=${aff} yaw=${yaw} pitch=${pitch} prox=${prox} touch=[${tF},${tM},${tB}]`);
+}
+
+// Virtual Touchpad for Pan/Tilt
+const pad = $('pad');
+const puck = $('puck');
+let dragging = false;
+
+function handlePadPointer(e) {
+  const r = pad.getBoundingClientRect();
+  const nx = Math.max(-1, Math.min(1, ((e.clientX - r.left) / r.width) * 2 - 1));
+  const ny = Math.max(-1, Math.min(1, 1 - ((e.clientY - r.top) / r.height) * 2));
+
+  puck.style.left = `${(nx + 1) * 50}%`;
+  puck.style.top  = `${(1 - ny) * 50}%`;
+
+  // Map: left drag = +yaw (turn left), right drag = -yaw (turn right); up = 850 (85°), down = 50 (5°)
+  const yaw   = Math.round(-nx * 1100);
+  const pitch = Math.round(50 + ((ny + 1) / 2) * 800);
+
+  const now = performance.now();
+  if (now - lastHeadSend >= 50) {
+    lastHeadSend = now;
+    const pkt = new Uint8Array(7);
+    pkt[0] = 0x01; // CMD_SET_HEAD
+    setI16(pkt, 1, yaw);
+    setI16(pkt, 3, pitch);
+    setU16(pkt, 5, 650);
+    sendOut(pkt);
+  }
+}
+
+pad.addEventListener('pointerdown', e => { dragging = true; pad.setPointerCapture(e.pointerId); handlePadPointer(e); });
+pad.addEventListener('pointermove', e => { if (dragging) handlePadPointer(e); });
+pad.addEventListener('pointerup',   () => { dragging = false; });
+
+function goHome() {
+  puck.style.left = '50%';
+  puck.style.top = '78%';
+  const pkt = new Uint8Array(3);
+  pkt[0] = 0x03;
+  setU16(pkt, 1, 500);
+  sendOut(pkt);
+}
+
+function sendAnim(id) {
+  sendOut(new Uint8Array([0x0B, id]));
+}
+
+function toggleTorque() {
+  torqueOn = !torqueOn;
+  sendOut(new Uint8Array([0x0A, torqueOn ? 1 : 0]));
+}
+
+function togglePet() {
+  petMode = !petMode;
+  sendOut(new Uint8Array([0x08, petMode ? 1 : 0]));
+}
+
+// Expressions & Mouth
+document.querySelectorAll('#exprButtons button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    curExpr = parseInt(btn.dataset.expr, 10);
+    document.querySelectorAll('#exprButtons button').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    sendExpr();
+  });
+});
+
+$('mouthSlider').addEventListener('input', e => {
+  curMouth = parseInt(e.target.value, 10);
+  $('mouthVal').textContent = curMouth + '%';
+  sendExpr();
+});
+
+function sendExpr() {
+  sendOut(new Uint8Array([0x04, curExpr, curMouth, 0, 0]));
+}
+
+function sendSpeech() {
+  const txt = $('speechInput').value.trim().slice(0, 29);
+  const enc = new TextEncoder().encode(txt);
+  const pkt = new Uint8Array(2 + enc.length);
+  pkt[0] = 0x09;
+  pkt[1] = enc.length;
+  pkt.set(enc, 2);
+  sendOut(pkt);
+}
+
+function clearSpeech() {
+  $('speechInput').value = '';
+  sendOut(new Uint8Array([0x09, 0]));
+}
+
+function sendLeds(effect) {
+  const hex = $('ledColor').value;
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  sendOut(new Uint8Array([0x05, r, g, b, effect]));
+}
+
+function sendSound(preset) {
+  sendOut(new Uint8Array([0x07, 0, 0, 0, 0, preset]));
+}
+</script>
+</body>
+</html>

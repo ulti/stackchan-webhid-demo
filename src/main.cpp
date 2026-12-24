@@ -1,0 +1,665 @@
+#include <Arduino.h>
+#include <M5StackChan.h>
+#include <USB.h>
+#include <USBHID.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <cmath>
+#include <cstring>
+
+#include "hid_protocol.h"
+#include "avatar_renderer.h"
+
+using namespace sc_hid;
+
+// ============================================================================
+// Custom Vendor-Defined USB HID Device (Usage Page 0xFF00)
+// ============================================================================
+static const uint8_t kHidReportDescriptor[] = {
+    0x06, 0x00, 0xFF,        // Usage Page (Vendor Defined 0xFF00)
+    0x09, 0x01,              // Usage (0x01)
+    0xA1, 0x01,              // Collection (Application)
+    // Output Report ID 1: Host -> StackChan (31 bytes)
+    0x85, kReportIdOut,      //   Report ID (1)
+    0x09, 0x02,              //   Usage (0x02)
+    0x15, 0x00,              //   Logical Minimum (0)
+    0x26, 0xFF, 0x00,        //   Logical Maximum (255)
+    0x75, 0x08,              //   Report Size (8)
+    0x95, kPayloadSize,      //   Report Count (31)
+    0x91, 0x02,              //   Output (Data, Var, Abs)
+    // Input Report ID 2: StackChan -> Host (31 bytes)
+    0x85, kReportIdIn,       //   Report ID (2)
+    0x09, 0x03,              //   Usage (0x03)
+    0x15, 0x00,              //   Logical Minimum (0)
+    0x26, 0xFF, 0x00,        //   Logical Maximum (255)
+    0x75, 0x08,              //   Report Size (8)
+    0x95, kPayloadSize,      //   Report Count (31)
+    0x81, 0x02,              //   Input (Data, Var, Abs)
+    0xC0                     // End Collection
+};
+
+static USBHID sHid;
+static QueueHandle_t sOutQueue = nullptr;
+
+class StackChanWebHID : public USBHIDDevice {
+public:
+    StackChanWebHID() {
+        static bool initialized = false;
+        if (!initialized) {
+            initialized = true;
+            sHid.addDevice(this, sizeof(kHidReportDescriptor));
+        }
+    }
+
+    void begin() {
+        sHid.begin();
+    }
+
+    bool ready() const {
+        return sHid.ready();
+    }
+
+    bool sendTelemetry(const uint8_t* payload) {
+        if (!sHid.ready()) return false;
+        return sHid.SendReport(kReportIdIn, payload, kPayloadSize);
+    }
+
+    uint16_t _onGetDescriptor(uint8_t* buffer) override {
+        memcpy(buffer, kHidReportDescriptor, sizeof(kHidReportDescriptor));
+        return sizeof(kHidReportDescriptor);
+    }
+
+    void _onOutput(uint8_t report_id, const uint8_t* buffer, uint16_t len) override {
+        if (report_id != kReportIdOut || !sOutQueue || !buffer || len == 0) return;
+        OutPacket pkt{};
+        size_t copyLen = len < kPayloadSize ? len : kPayloadSize;
+        memcpy(pkt.data, buffer, copyLen);
+        xQueueSend(sOutQueue, &pkt, 0);
+    }
+};
+
+static StackChanWebHID sWebHid;
+
+// ============================================================================
+// LTR-553 Proximity Sensor (Internal I2C @ 0x23)
+// ============================================================================
+namespace ltr553 {
+static constexpr uint8_t kAddr = 0x23;
+static constexpr uint32_t kFreq = 100000;
+static bool sOk = false;
+
+bool begin() {
+    uint8_t part = 0, mfr = 0;
+    if (!m5::In_I2C.readRegister(kAddr, 0x86, &part, 1, kFreq)) return false;
+    if (!m5::In_I2C.readRegister(kAddr, 0x87, &mfr, 1, kFreq)) return false;
+    if (part != 0x92 || mfr != 0x05) return false;
+    bool ok = m5::In_I2C.writeRegister8(kAddr, 0x81, 0x00, kFreq) && // PS standby
+              m5::In_I2C.writeRegister8(kAddr, 0x82, 0x7F, kFreq) && // 60kHz, 100%, 100mA
+              m5::In_I2C.writeRegister8(kAddr, 0x83, 0x0F, kFreq) && // 15 pulses
+              m5::In_I2C.writeRegister8(kAddr, 0x84, 0x00, kFreq) && // 50ms rate
+              m5::In_I2C.writeRegister8(kAddr, 0x80, 0x00, kFreq) && // ALS standby
+              m5::In_I2C.writeRegister8(kAddr, 0x81, 0x27, kFreq);   // PS active, x64 gain, sat flag
+    sOk = ok;
+    return ok;
+}
+
+uint16_t readPs() {
+    if (!sOk) return 0;
+    uint8_t buf[2] = {0, 0};
+    if (!m5::In_I2C.readRegister(kAddr, 0x8D, buf, 2, kFreq)) return 0;
+    return static_cast<uint16_t>(buf[0] | ((buf[1] & 0x07u) << 8));
+}
+} // namespace ltr553
+
+// ============================================================================
+// Runtime State
+// ============================================================================
+static StackChanAvatar sAvatar;
+static StackChanAvatar::State sFace;
+
+static bool sPetMode = true;
+static bool sTorqueOn = true;
+static uint8_t sLedEffect = LED_BREATHE;
+static uint8_t sLedR = 40, sLedG = 140, sLedB = 255;
+static uint8_t sSeq = 0;
+
+static uint32_t sLastInteractionMs = 0;
+static uint32_t sMoodRevertMs = 0;
+static uint32_t sSpeechClearMs = 0;
+static uint32_t sNextBlinkMs = 2000;
+static uint32_t sBlinkStartMs = 0;
+static uint32_t sNextIdleGlanceMs = 4000;
+static uint32_t sGestureLatchUntilMs = 0;
+static uint8_t  sLatchedGesture = 0;
+static uint32_t sShakeUntilMs = 0;
+static bool     sProxWasNear = false;
+
+// Non-blocking sound chime queue
+struct NoteStep { uint16_t freq; uint16_t durMs; uint32_t delayAfterMs; };
+static NoteStep sNoteBuf[6];
+static uint8_t  sNoteCount = 0;
+static uint8_t  sNoteIdx = 0;
+static uint32_t sNextNoteMs = 0;
+
+// Non-blocking servo animation
+struct AnimStep { int16_t yaw; int16_t pitch; uint16_t speed; uint32_t holdMs; };
+static AnimStep sAnimBuf[6];
+static uint8_t  sAnimCount = 0;
+static uint8_t  sAnimIdx = 0;
+static uint32_t sNextAnimMs = 0;
+
+// Cached sensor readings
+static uint16_t sProxRaw = 0;
+static int16_t  sAxMg = 0, sAyMg = 0, sAzMg = 1000;
+static uint16_t sBattMv = 0;
+static int16_t  sBattMa = 0;
+static int16_t  sYawNow = 0, sPitchNow = 0;
+static int16_t  sScreenX = -1, sScreenY = -1;
+static bool     sScreenTouched = false;
+
+// ============================================================================
+// Helpers: Audio, Animations, LEDs
+// ============================================================================
+static void playSoundPreset(uint8_t preset, uint16_t customFreq = 0, uint16_t customDur = 0) {
+    sNoteIdx = 0;
+    sNextNoteMs = millis();
+    if (preset == SND_TONE) {
+        if (customFreq > 0 && customDur > 0) {
+            sNoteBuf[0] = {customFreq, customDur, customDur};
+            sNoteCount = 1;
+        }
+        return;
+    }
+    switch (preset) {
+        case SND_HAPPY:
+            sNoteBuf[0] = {523, 80, 95};
+            sNoteBuf[1] = {659, 80, 95};
+            sNoteBuf[2] = {784, 140, 150};
+            sNoteCount = 3;
+            break;
+        case SND_PURR:
+            sNoteBuf[0] = {330, 70, 85};
+            sNoteBuf[1] = {440, 70, 85};
+            sNoteBuf[2] = {554, 90, 105};
+            sNoteBuf[3] = {659, 130, 140};
+            sNoteCount = 4;
+            break;
+        case SND_SURPRISED:
+            sNoteBuf[0] = {600, 60, 70};
+            sNoteBuf[1] = {980, 110, 120};
+            sNoteCount = 2;
+            break;
+        case SND_SLEEPY:
+            sNoteBuf[0] = {440, 120, 140};
+            sNoteBuf[1] = {330, 180, 200};
+            sNoteCount = 2;
+            break;
+        default:
+            sNoteCount = 0;
+            break;
+    }
+}
+
+static void updateAudio(uint32_t now) {
+    if (sNoteIdx < sNoteCount && now >= sNextNoteMs) {
+        const auto& n = sNoteBuf[sNoteIdx++];
+        M5.Speaker.tone(n.freq, n.durMs);
+        sNextNoteMs = now + n.delayAfterMs;
+    }
+}
+
+static void startAnimation(uint8_t animId) {
+    sAnimIdx = 0;
+    sNextAnimMs = millis();
+    switch (animId) {
+        case ANIM_NOD:
+            sAnimBuf[0] = {0, 380, 500, 260};
+            sAnimBuf[1] = {0, 120, 500, 260};
+            sAnimBuf[2] = {0, 350, 500, 260};
+            sAnimBuf[3] = {0, 220, 400, 300};
+            sAnimCount = 4;
+            break;
+        case ANIM_SHAKE_NO:
+            sAnimBuf[0] = {320, 220, 550, 280};
+            sAnimBuf[1] = {-320, 220, 550, 280};
+            sAnimBuf[2] = {220, 220, 550, 240};
+            sAnimBuf[3] = {0, 220, 450, 300};
+            sAnimCount = 4;
+            break;
+        case ANIM_WIGGLE:
+            sAnimBuf[0] = {250, 350, 600, 250};
+            sAnimBuf[1] = {-250, 150, 600, 250};
+            sAnimBuf[2] = {200, 320, 600, 250};
+            sAnimBuf[3] = {0, 220, 450, 300};
+            sAnimCount = 4;
+            break;
+        case ANIM_PET:
+            sAnimBuf[0] = {120, 360, 320, 380};
+            sAnimBuf[1] = {-120, 360, 320, 380};
+            sAnimBuf[2] = {0, 260, 300, 300};
+            sAnimCount = 3;
+            break;
+        case ANIM_CURIOUS:
+            sAnimBuf[0] = {260, 420, 420, 550};
+            sAnimBuf[1] = {0, 220, 350, 300};
+            sAnimCount = 2;
+            break;
+        default:
+            sAnimCount = 0;
+            break;
+    }
+}
+
+static void updateAnimation(uint32_t now) {
+    if (sAnimIdx < sAnimCount && now >= sNextAnimMs) {
+        const auto& a = sAnimBuf[sAnimIdx++];
+        M5StackChan.Motion.move(a.yaw, a.pitch, a.speed);
+        sNextAnimMs = now + a.holdMs;
+    }
+}
+
+static void hsvToRgb(uint8_t h, uint8_t s, uint8_t v, uint8_t& r, uint8_t& g, uint8_t& b) {
+    uint8_t region = h / 43;
+    uint8_t rem = (h - region * 43) * 6;
+    uint8_t p = (v * (255 - s)) >> 8;
+    uint8_t q = (v * (255 - ((s * rem) >> 8))) >> 8;
+    uint8_t t = (v * (255 - ((s * (255 - rem)) >> 8))) >> 8;
+    switch (region) {
+        case 0:  r = v; g = t; b = p; break;
+        case 1:  r = q; g = v; b = p; break;
+        case 2:  r = p; g = v; b = t; break;
+        case 3:  r = p; g = q; b = v; break;
+        case 4:  r = t; g = p; b = v; break;
+        default: r = v; g = p; b = q; break;
+    }
+}
+
+static void updateLeds(uint32_t now) {
+    static uint32_t lastLedMs = 0;
+    if (now - lastLedMs < 60) return;
+    lastLedMs = now;
+
+    if (sLedEffect == LED_OFF) {
+        return;
+    } else if (sLedEffect == LED_RAINBOW) {
+        uint8_t baseHue = static_cast<uint8_t>((now / 20) & 0xFF);
+        for (uint8_t i = 0; i < 12; ++i) {
+            uint8_t r, g, b;
+            hsvToRgb(baseHue + i * 21, 220, 90, r, g, b);
+            M5StackChan.setRgbColor(i, r, g, b);
+        }
+        M5StackChan.refreshRgb();
+    } else if (sLedEffect == LED_BREATHE) {
+        float phase = 0.25f + 0.75f * (0.5f + 0.5f * sinf(now * 0.003f));
+        M5StackChan.showRgbColor(
+            static_cast<uint8_t>(sLedR * phase),
+            static_cast<uint8_t>(sLedG * phase),
+            static_cast<uint8_t>(sLedB * phase));
+    }
+}
+
+static void setSpeech(const char* text, uint32_t durationMs = 3500) {
+    strncpy(sFace.speech, text, sizeof(sFace.speech) - 1);
+    sFace.speech[sizeof(sFace.speech) - 1] = '\0';
+    sSpeechClearMs = (text[0] != '\0' && durationMs > 0) ? (millis() + durationMs) : 0;
+}
+
+static void setTemporaryMood(Expression expr, uint32_t durationMs) {
+    sFace.expr = expr;
+    sMoodRevertMs = millis() + durationMs;
+}
+
+// ============================================================================
+// WebHID Command Processor
+// ============================================================================
+static void handleHidPacket(const OutPacket& pkt) {
+    const uint8_t* d = pkt.data;
+    uint8_t cmd = d[0];
+    uint32_t now = millis();
+    sLastInteractionMs = now;
+
+    switch (cmd) {
+        case CMD_SET_HEAD: {
+            int16_t yaw   = constrain(read_i16(d + 1), -1280, 1280);
+            int16_t pitch = constrain(read_i16(d + 3), 50, 850); // Safe 5..85 deg
+            uint16_t spd  = constrain(read_u16(d + 5), 50, 1000);
+            sAnimCount = 0;
+            M5StackChan.Motion.move(yaw, pitch, spd);
+            break;
+        }
+        case CMD_ROTATE_YAW: {
+            int16_t vel = constrain(read_i16(d + 1), -1000, 1000);
+            sAnimCount = 0;
+            if (vel == 0) {
+                M5StackChan.Motion.stop();
+            } else {
+                M5StackChan.Motion.rotateX(vel);
+            }
+            break;
+        }
+        case CMD_GO_HOME: {
+            uint16_t spd = constrain(read_u16(d + 1), 50, 1000);
+            sAnimCount = 0;
+            M5StackChan.Motion.goHome(spd);
+            break;
+        }
+        case CMD_SET_EXPRESSION: {
+            uint8_t e = d[1];
+            if (e < EXPR_COUNT) sFace.expr = static_cast<Expression>(e);
+            sFace.mouthOpen = constrain(d[2], 0, 100) / 100.0f;
+            sFace.gazeX = constrain(static_cast<int8_t>(d[3]), -100, 100) / 100.0f;
+            sFace.gazeY = constrain(static_cast<int8_t>(d[4]), -100, 100) / 100.0f;
+            sMoodRevertMs = 0; // Manual expression sticks
+            break;
+        }
+        case CMD_SET_ALL_LEDS: {
+            sLedR = d[1];
+            sLedG = d[2];
+            sLedB = d[3];
+            sLedEffect = d[4];
+            if (sLedEffect == LED_OFF) {
+                M5StackChan.showRgbColor(0, 0, 0);
+            } else if (sLedEffect == LED_SOLID) {
+                M5StackChan.showRgbColor(sLedR, sLedG, sLedB);
+            }
+            break;
+        }
+        case CMD_SET_ONE_LED: {
+            uint8_t idx = d[1];
+            if (idx < 12) {
+                sLedEffect = LED_SOLID;
+                M5StackChan.setRgbColor(idx, d[2], d[3], d[4]);
+                M5StackChan.refreshRgb();
+            }
+            break;
+        }
+        case CMD_PLAY_SOUND: {
+            uint16_t freq = read_u16(d + 1);
+            uint16_t dur  = read_u16(d + 3);
+            uint8_t preset = d[5];
+            playSoundPreset(preset, freq, dur);
+            break;
+        }
+        case CMD_SET_PET_MODE: {
+            sPetMode = (d[1] != 0);
+            sFace.petMode = sPetMode;
+            setSpeech(sPetMode ? "Pet mode ON!" : "Manual WebHID", 2000);
+            break;
+        }
+        case CMD_SET_SPEECH: {
+            uint8_t len = d[1];
+            if (len > 29) len = 29;
+            char buf[30] = {0};
+            memcpy(buf, d + 2, len);
+            buf[len] = '\0';
+            setSpeech(buf, len > 0 ? 5000 : 0);
+            break;
+        }
+        case CMD_SET_TORQUE: {
+            sTorqueOn = (d[1] != 0);
+            M5StackChan.Motion.setTorqueEnabled(sTorqueOn);
+            break;
+        }
+        case CMD_PLAY_ANIM: {
+            startAnimation(d[1]);
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+// ============================================================================
+// Local Pet Behaviors (Touch, Shake, Proximity, Idle)
+// ============================================================================
+static void updatePetBehaviors(uint32_t now) {
+    auto& ts = M5StackChan.TouchSensor;
+
+    // 1. Top 3-zone capacitive touch gestures
+    if (ts.wasSwipedForward() || ts.wasSwipedBackward()) {
+        sLatchedGesture = ts.wasSwipedForward() ? 2 : 3;
+        sGestureLatchUntilMs = now + 600;
+        sLastInteractionMs = now;
+        if (sPetMode) {
+            if (sFace.affection < 100) sFace.affection = min<uint8_t>(100, sFace.affection + 5);
+            setTemporaryMood(EXPR_LOVE, 3500);
+            sLedR = 255; sLedG = 80; sLedB = 140; sLedEffect = LED_BREATHE;
+            playSoundPreset(SND_PURR);
+            startAnimation(ANIM_PET);
+            setSpeech("Hehe, thanks!", 2800);
+        }
+    } else if (ts.wasClicked()) {
+        sLatchedGesture = 1;
+        sGestureLatchUntilMs = now + 600;
+        sLastInteractionMs = now;
+        if (sPetMode) {
+            if (sFace.affection < 100) sFace.affection = min<uint8_t>(100, sFace.affection + 2);
+            setTemporaryMood(EXPR_HAPPY, 2500);
+            sLedR = 255; sLedG = 190; sLedB = 60; sLedEffect = LED_BREATHE;
+            playSoundPreset(SND_HAPPY);
+            startAnimation(ANIM_NOD);
+            setSpeech("Hi there!", 2200);
+        }
+    }
+
+    if (now > sGestureLatchUntilMs) {
+        sLatchedGesture = 0;
+    }
+
+    // 2. Screen touch -> eyes follow finger!
+    if (M5.Touch.getCount() > 0) {
+        auto t = M5.Touch.getDetail(0);
+        sScreenTouched = true;
+        sScreenX = t.x;
+        sScreenY = t.y;
+        sLastInteractionMs = now;
+        if (sPetMode) {
+            sFace.gazeX = constrain((t.x - 160.0f) / 140.0f, -1.0f, 1.0f);
+            sFace.gazeY = constrain((t.y - 120.0f) / 100.0f, -1.0f, 1.0f);
+            if (t.wasPressed()) {
+                setTemporaryMood(EXPR_HAPPY, 1800);
+                playSoundPreset(SND_TONE, 880, 50);
+            }
+        }
+    } else {
+        sScreenTouched = false;
+        sScreenX = -1;
+        sScreenY = -1;
+    }
+
+    // 3. IMU shake detection
+    float ax = 0, ay = 0, az = 1.0f;
+    if (M5.Imu.getAccel(&ax, &ay, &az)) {
+        sAxMg = static_cast<int16_t>(ax * 1000.0f);
+        sAyMg = static_cast<int16_t>(ay * 1000.0f);
+        sAzMg = static_cast<int16_t>(az * 1000.0f);
+        float mag = sqrtf(ax * ax + ay * ay + az * az);
+        if (fabsf(mag - 1.0f) > 0.85f && now > sShakeUntilMs) {
+            sShakeUntilMs = now + 2600;
+            sLastInteractionMs = now;
+            if (sPetMode) {
+                setTemporaryMood(EXPR_DIZZY, 2800);
+                sLedEffect = LED_RAINBOW;
+                playSoundPreset(SND_SURPRISED);
+                setSpeech("Whoa, dizzy!!", 2600);
+            }
+        }
+    }
+
+    // 4. Proximity wave detection (LTR-553)
+    static uint32_t lastProxMs = 0;
+    if (now - lastProxMs >= 100) {
+        lastProxMs = now;
+        sProxRaw = ltr553::readPs();
+        bool isNear = (sProxRaw > 280);
+        if (isNear && !sProxWasNear && sPetMode) {
+            sLastInteractionMs = now;
+            if (sFace.expr == EXPR_SLEEPY || sFace.expr == EXPR_NEUTRAL) {
+                setTemporaryMood(EXPR_SURPRISED, 2000);
+                sLedR = 60; sLedG = 220; sLedB = 255; sLedEffect = LED_BREATHE;
+                playSoundPreset(SND_SURPRISED);
+                startAnimation(ANIM_CURIOUS);
+                setSpeech("Ooh, hello!", 2000);
+            }
+        }
+        sProxWasNear = isNear;
+    }
+
+    // 5. Periodic mood revert, sleepiness, blinking & idle glances
+    if (sMoodRevertMs > 0 && now >= sMoodRevertMs) {
+        sMoodRevertMs = 0;
+        sFace.expr = EXPR_NEUTRAL;
+        sLedR = 40; sLedG = 140; sLedB = 255; sLedEffect = LED_BREATHE;
+    }
+    if (sSpeechClearMs > 0 && now >= sSpeechClearMs) {
+        sSpeechClearMs = 0;
+        sFace.speech[0] = '\0';
+    }
+
+    if (sPetMode) {
+        // Get sleepy after 45s idle
+        if (now - sLastInteractionMs > 45000 && sFace.expr == EXPR_NEUTRAL) {
+            sFace.expr = EXPR_SLEEPY;
+            sLedR = 25; sLedG = 35; sLedB = 90; sLedEffect = LED_BREATHE;
+            M5StackChan.Motion.move(0, 100, 200);
+        }
+
+        // Gentle idle glances when neutral
+        if (sFace.expr == EXPR_NEUTRAL && !sScreenTouched && now >= sNextIdleGlanceMs) {
+            sNextIdleGlanceMs = now + 2800 + (esp_random() % 3500);
+            sFace.gazeX = (static_cast<int>(esp_random() % 120) - 60) / 100.0f;
+            sFace.gazeY = (static_cast<int>(esp_random() % 80) - 40) / 100.0f;
+        }
+    }
+
+    // Natural blinking
+    if (sBlinkStartMs == 0 && now >= sNextBlinkMs) {
+        sBlinkStartMs = now;
+    }
+    if (sBlinkStartMs > 0) {
+        uint32_t dt = now - sBlinkStartMs;
+        if (dt < 75) {
+            sFace.blinkOpen = 1.0f - (dt / 75.0f);
+        } else if (dt < 150) {
+            sFace.blinkOpen = (dt - 75) / 75.0f;
+        } else {
+            sFace.blinkOpen = 1.0f;
+            sBlinkStartMs = 0;
+            sNextBlinkMs = now + 2200 + (esp_random() % 3600);
+        }
+    }
+
+    sFace.breath = sinf(now * 0.0024f);
+}
+
+// ============================================================================
+// Telemetry Sender (StackChan -> Browser over WebHID Input Report ID 2)
+// ============================================================================
+static void sendHidTelemetry(uint32_t now) {
+    static uint32_t lastTxMs = 0;
+    if (now - lastTxMs < 66) return; // ~15 Hz
+    lastTxMs = now;
+
+    // Sample slower sensors every ~500 ms
+    static uint32_t lastSlowMs = 0;
+    if (now - lastSlowMs >= 500) {
+        lastSlowMs = now;
+        sBattMv = static_cast<uint16_t>(M5StackChan.getBatteryVoltage() * 1000.0f);
+        sBattMa = static_cast<int16_t>(M5StackChan.getBatteryCurrent() * 1000.0f);
+    }
+
+    sYawNow   = static_cast<int16_t>(M5StackChan.Motion.getCurrentXAngle());
+    sPitchNow = static_cast<int16_t>(M5StackChan.Motion.getCurrentYAngle());
+
+    const auto& ti = M5StackChan.TouchSensor.getIntensities();
+    uint8_t flags = 0;
+    if (sPetMode)                      flags |= FLAG_PET_MODE;
+    if (sTorqueOn)                     flags |= FLAG_TORQUE_ON;
+    if (M5StackChan.Motion.isMoving()) flags |= FLAG_IS_MOVING;
+    if (sScreenTouched)                flags |= FLAG_SCREEN_TOUCHED;
+    if (sProxWasNear)                  flags |= FLAG_PROX_NEAR;
+    if (now < sShakeUntilMs)           flags |= FLAG_SHAKE_DETECTED;
+    if (sWebHid.ready())               flags |= FLAG_HID_READY;
+
+    uint8_t p[kPayloadSize] = {0};
+    p[0] = sSeq++;
+    p[1] = flags;
+    p[2] = static_cast<uint8_t>(sFace.expr);
+    p[3] = sFace.affection;
+    write_i16(p + 4, sYawNow);
+    write_i16(p + 6, sPitchNow);
+    p[8]  = ti[0];
+    p[9]  = ti[1];
+    p[10] = ti[2];
+    p[11] = sLatchedGesture;
+    write_u16(p + 12, sProxRaw);
+    write_i16(p + 14, sAxMg);
+    write_i16(p + 16, sAyMg);
+    write_i16(p + 18, sAzMg);
+    write_u16(p + 20, sBattMv);
+    write_i16(p + 22, sBattMa);
+    write_i16(p + 24, sScreenX);
+    write_i16(p + 26, sScreenY);
+    p[28] = sLedEffect;
+    write_u16(p + 29, static_cast<uint16_t>(now / 1000));
+
+    sWebHid.sendTelemetry(p);
+}
+
+// ============================================================================
+// Setup & Loop
+// ============================================================================
+void setup() {
+    sOutQueue = xQueueCreate(16, sizeof(OutPacket));
+
+    // Configure USB Device Identity & start TinyUSB HID BEFORE USB.begin()
+    USB.VID(0x303A);
+    USB.PID(0x8123);
+    USB.manufacturerName("M5Stack");
+    USB.productName("StackChan WebHID Pet");
+    sWebHid.begin();
+    USB.begin();
+
+    M5StackChan.begin();
+    M5.Speaker.setVolume(140);
+    ltr553::begin();
+
+    sAvatar.begin(M5StackChan.Display());
+    sLastInteractionMs = millis();
+
+    // Gentle home pose & startup chime
+    M5StackChan.Motion.setAutoAngleSyncEnabled(false);
+    M5StackChan.Motion.move(0, 220, 400);
+    playSoundPreset(SND_HAPPY);
+    setSpeech("StackChan WebHID!", 3000);
+}
+
+void loop() {
+    uint32_t now = millis();
+
+    M5StackChan.update();
+
+    // Process incoming WebHID commands
+    OutPacket pkt;
+    while (sOutQueue && xQueueReceive(sOutQueue, &pkt, 0) == pdTRUE) {
+        handleHidPacket(pkt);
+    }
+
+    updatePetBehaviors(now);
+    updateAudio(now);
+    updateAnimation(now);
+    updateLeds(now);
+
+    // Render face at ~30 fps
+    static uint32_t lastFrameMs = 0;
+    if (now - lastFrameMs >= 33) {
+        lastFrameMs = now;
+        sFace.hidConnected = sWebHid.ready();
+        sFace.petMode = sPetMode;
+        sFace.nowMs = now;
+        sAvatar.draw(sFace);
+    }
+
+    sendHidTelemetry(now);
+    delay(4);
+}
