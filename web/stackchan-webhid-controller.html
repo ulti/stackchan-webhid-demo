@@ -359,7 +359,7 @@ $('btnConnect').addEventListener('click', async () => {
   }
   try {
     const devs = await navigator.hid.requestDevice({
-      filters: [{ usagePage: 0xFF00 }]
+      filters: [{ usagePage: 0xFF00 }, { vendorId: 0x303A, productId: 0x8123 }]
     });
     if (!devs.length) return;
     device = devs[0];
