@@ -34,7 +34,7 @@ enum Command : uint8_t {
     CMD_SET_TORQUE     = 0x0A, // uint8 enabled (0/1)
     CMD_PLAY_ANIM      = 0x0B, // uint8 anim (1=nod, 2=shake_no, 3=wiggle, 4=pet, 5=curious)
     CMD_SET_BEEP_VOL   = 0x0C, // uint8 volume_pct (0..100) for channel 1 chimes/beeps
-    CMD_BEAT_PULSE     = 0x0D, // uint8 is_downbeat (0/1), uint8 strength (0..100), uint8 style (0=bob,1=sway,2=party)
+    CMD_BEAT_PULSE     = 0x0D, // uint8 is_downbeat, uint8 strength(0..100), uint8 style(0=bob,1=sweep,2=party), uint8 beat_in_bar, uint8 beats_per_bar(0=forward only)
     CMD_ENTER_BOOT     = 0xFE, // magic bytes [0xB0, 0x07] -> reboot into USB ROM download mode
 };
 

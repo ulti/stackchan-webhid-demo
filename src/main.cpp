@@ -524,49 +524,56 @@ static void handleHidPacket(const OutPacket& pkt) {
             break;
         }
         case CMD_BEAT_PULSE: {
-            bool isDownbeat = (d[1] != 0);
-            uint8_t strength = constrain(d[2], 20, 100);
-            uint8_t style = d[3];
-            int16_t amp = static_cast<int16_t>((strength * 220) / 100);
-            int16_t swayDir = (sBeatStep & 1) ? 1 : -1;
+            bool isDownbeat      = (d[1] != 0);
+            uint8_t strength     = constrain(d[2], 20, 100);
+            uint8_t style        = d[3];
+            uint8_t beatInBar    = d[4];
+            uint8_t beatsPerBar  = d[5]; // 0 = meter not locked yet (nod facing forward)
             sBeatStep++;
 
-            // Snappy 2-step beat dip + rebound
-            sAnimIdx = 0;
-            sNextAnimMs = now;
-            if (style == 0) {
-                // Head Bob
-                int16_t dip = isDownbeat ? (110) : (165);
-                int16_t up  = isDownbeat ? (340 + amp / 3) : (290);
-                sAnimBuf[0] = {0, dip, 850, 130};
-                sAnimBuf[1] = {0, up,  720, 160};
-                sAnimCount = 2;
-            } else if (style == 1) {
-                // Sway Dance
-                int16_t yaw = swayDir * (isDownbeat ? (260 + amp / 2) : (180 + amp / 3));
-                int16_t dip = isDownbeat ? 120 : 180;
-                int16_t up  = isDownbeat ? 360 : 290;
-                sAnimBuf[0] = {yaw, dip, 820, 140};
-                sAnimBuf[1] = {static_cast<int16_t>(yaw / 2), up, 680, 160};
-                sAnimCount = 2;
-            } else {
-                // Party Mode (bigger alternating twists + nods)
-                int16_t yaw = swayDir * (isDownbeat ? 420 : 280);
-                int16_t dip = isDownbeat ? 95 : 170;
-                int16_t up  = isDownbeat ? 420 : 310;
-                sAnimBuf[0] = {yaw, dip, 920, 135};
-                sAnimBuf[1] = {static_cast<int16_t>(-yaw / 3), up, 780, 160};
-                sAnimCount = 2;
+            // Subtle target yaw:
+            // - While beatsPerBar < 2 (or Head Bob style): face straight forward (yaw = 0)
+            // - Once 2 full measures are locked: sweep left (+yaw) on beat 0 to right (-yaw) on last beat
+            int16_t targetYaw = 0;
+            if (style != 0 && beatsPerBar >= 2) {
+                uint8_t clampedBeat = (beatInBar < beatsPerBar) ? beatInBar : (beatsPerBar - 1);
+                float frac = static_cast<float>(clampedBeat) / static_cast<float>(beatsPerBar - 1);
+                int16_t maxYaw = (style == 2) ? 260 : 170; // ±17° subtle sweep (or ±26° party)
+                targetYaw = static_cast<int16_t>(lroundf(maxYaw * (1.0f - 2.0f * frac)));
             }
 
-            // Beat-synced LED flash & vibing eyes
+            // Subtle head nod (gentle dip + smooth rebound)
+            int16_t dipPitch, upPitch;
+            uint16_t dipSpd, upSpd;
+            if (style == 2) {
+                // Party: slightly livelier, still controlled
+                dipPitch = isDownbeat ? 175 : 200;
+                upPitch  = isDownbeat ? 290 : 265;
+                dipSpd   = 650;
+                upSpd    = 560;
+            } else {
+                // Subtle groove (~4.5° regular beat, ~7° downbeat)
+                (void)strength;
+                dipPitch = isDownbeat ? 198 : 212;
+                upPitch  = isDownbeat ? 268 : 254;
+                dipSpd   = 520;
+                upSpd    = 460;
+            }
+
+            sAnimIdx = 0;
+            sNextAnimMs = now;
+            sAnimBuf[0] = {targetYaw, dipPitch, dipSpd, 130};
+            sAnimBuf[1] = {targetYaw, upPitch,  upSpd,  160};
+            sAnimCount = 2;
+
+            // Beat-synced LED pulse & happy eyes on downbeat
             if (isDownbeat) {
-                sLedR = 255; sLedG = 50; sLedB = 180; sLedEffect = LED_SOLID;
-                M5StackChan.showRgbColor(255, 50, 180);
+                sLedR = 255; sLedG = 60; sLedB = 180; sLedEffect = LED_SOLID;
+                M5StackChan.showRgbColor(255, 60, 180);
                 setTemporaryMood(EXPR_HAPPY, 900);
             } else {
                 uint8_t r, g, b;
-                hsvToRgb(static_cast<uint8_t>((sBeatStep * 37) & 0xFF), 230, 140, r, g, b);
+                hsvToRgb(static_cast<uint8_t>((sBeatStep * 37) & 0xFF), 220, 110, r, g, b);
                 sLedR = r; sLedG = g; sLedB = b; sLedEffect = LED_SOLID;
                 M5StackChan.showRgbColor(r, g, b);
             }
@@ -883,7 +890,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan Audio v0.2.1", 3000);
+    setSpeech("StackChan Audio v0.2.2", 3000);
 }
 
 void loop() {

@@ -176,7 +176,7 @@
 <body>
 
 <header>
-  <h1><span class="dot" id="statusDot"></span> StackChan USB <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.2.1</span></h1>
+  <h1><span class="dot" id="statusDot"></span> StackChan USB <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.2.2</span></h1>
   <div class="row">
     <button id="btnConnectUsb" class="primary">Connect WebUSB</button>
     <button id="btnConnect">Connect WebHID</button>
@@ -271,9 +271,9 @@
       <span id="beatModelStatus" style="font-size:0.78rem;color:var(--muted)">Model not loaded</span>
     </div>
     <select id="danceStyle" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:5px 8px;font-size:0.82rem">
-      <option value="1" selected>Sway Dance</option>
-      <option value="0">Head Bob</option>
-      <option value="2">Party Mode</option>
+      <option value="1" selected>Measure Sweep</option>
+      <option value="0">Forward Nod Only</option>
+      <option value="2">Party Sweep</option>
     </select>
   </div>
   <div class="row" style="margin-bottom:8px">
@@ -321,7 +321,7 @@
 
 <!-- Firmware Flasher & Download -->
 <div class="card">
-  <h2><span>Firmware Flasher (v0.2.1 · ESP32-S3 · 0x0)</span><span id="flashStatus">Ready</span></h2>
+  <h2><span>Firmware Flasher (v0.2.2 · ESP32-S3 · 0x0)</span><span id="flashStatus">Ready</span></h2>
   <div class="row" style="margin-bottom:8px">
     <button id="btnBootMode" onclick="enterBootloader()" disabled title="Reboot StackChan into Download Mode over USB">Reboot to Download Mode</button>
   </div>
@@ -785,9 +785,9 @@ function flashBeatDot(idx, isDownbeat) {
   }
 }
 
-function triggerRobotBeat(isDownbeat, strength = 85) {
+function triggerRobotBeat(isDownbeat, strength = 85, beatInBar = 0, beatsPerBar = 0) {
   const style = parseInt($('danceStyle').value, 10) || 1;
-  sendOut(new Uint8Array([0x0D, isDownbeat ? 1 : 0, strength, style]));
+  sendOut(new Uint8Array([0x0D, isDownbeat ? 1 : 0, strength, style, beatInBar, beatsPerBar]));
 }
 
 async function ensureBeatThisLoaded() {
@@ -884,7 +884,36 @@ async function runBeatThisOnMono22k(samples) {
 let songBeats = [];
 let songBeatIdx = 0;
 let songRaf = 0;
-let songDotStep = 0;
+let songInMeasure = false;
+let songFullMeasures = 0;
+let songBeatInBar = 0;
+let songBeatsPerBar = 4;
+
+function resetSongMeasureState() {
+  songInMeasure = false;
+  songFullMeasures = 0;
+  songBeatInBar = 0;
+}
+
+// Infer most common beats-per-bar from downbeat spacing in a beat list
+function inferBeatsPerBar(beats) {
+  const counts = {};
+  let lastDb = -1;
+  for (let i = 0; i < beats.length; i++) {
+    if (beats[i].isDownbeat) {
+      if (lastDb >= 0) {
+        const len = i - lastDb;
+        if (len >= 2 && len <= 8) counts[len] = (counts[len] || 0) + 1;
+      }
+      lastDb = i;
+    }
+  }
+  let best = 4, bestN = 0;
+  for (const [k, n] of Object.entries(counts)) {
+    if (n > bestN) { bestN = n; best = parseInt(k, 10); }
+  }
+  return best;
+}
 
 async function onSongSelected(input) {
   const file = input.files?.[0];
@@ -938,6 +967,8 @@ async function onSongSelected(input) {
 
     songBeats = allBeats;
     songBeatIdx = 0;
+    songBeatsPerBar = inferBeatsPerBar(songBeats);
+    resetSongMeasureState();
 
     // Estimate average BPM
     if (songBeats.length >= 2) {
@@ -948,18 +979,19 @@ async function onSongSelected(input) {
       }
       diffs.sort((a, b) => a - b);
       const med = diffs[Math.floor(diffs.length / 2)] || 0.5;
-      $('beatBpm').textContent = `BPM: ${Math.round(60 / med)}`;
+      $('beatBpm').textContent = `BPM: ${Math.round(60 / med)} · ${songBeatsPerBar}/4`;
     }
 
     const player = $('songPlayer');
     player.src = URL.createObjectURL(file);
     player.style.display = 'block';
-    beatLog(`Ready! Found ${songBeats.length} beats (${songBeats.filter(b => b.isDownbeat).length} downbeats). Press Play!`);
+    beatLog(`Ready! Found ${songBeats.length} beats (${songBeats.filter(b => b.isDownbeat).length} downbeats, ${songBeatsPerBar}/4). Press Play!`);
 
     player.onseeked = () => {
       const nowT = player.currentTime;
       songBeatIdx = songBeats.findIndex(b => b.time >= nowT);
       if (songBeatIdx < 0) songBeatIdx = songBeats.length;
+      resetSongMeasureState();
     };
     player.onplay = () => {
       const nowT = player.currentTime;
@@ -972,9 +1004,28 @@ async function onSongSelected(input) {
         const t = player.currentTime + anticSec;
         while (songBeatIdx < songBeats.length && songBeats[songBeatIdx].time <= t) {
           const b = songBeats[songBeatIdx++];
-          songDotStep = b.isDownbeat ? 0 : ((songDotStep + 1) & 3);
-          flashBeatDot(songDotStep, b.isDownbeat);
-          triggerRobotBeat(b.isDownbeat, b.isDownbeat ? 95 : 78);
+          if (b.isDownbeat) {
+            if (songInMeasure && songBeatInBar >= 1) {
+              songFullMeasures++;
+            }
+            songInMeasure = true;
+            songBeatInBar = 0;
+          } else if (songInMeasure) {
+            songBeatInBar++;
+            if (songBeatInBar >= songBeatsPerBar) {
+              songFullMeasures++;
+              songBeatInBar = 0;
+            }
+          }
+          const sweepLocked = songInMeasure && songFullMeasures >= 2;
+          const bpbToSend = sweepLocked ? songBeatsPerBar : 0;
+          flashBeatDot(songBeatInBar % 4, b.isDownbeat);
+          triggerRobotBeat(b.isDownbeat, b.isDownbeat ? 90 : 75, songBeatInBar, bpbToSend);
+          if (!sweepLocked) {
+            beatLog(`Nodding forward — locking meter (${songFullMeasures}/2 full measures)...`);
+          } else {
+            beatLog(`Dancing ${songBeatsPerBar}/4 sweep — beat ${songBeatInBar + 1}/${songBeatsPerBar}${b.isDownbeat ? ' (DOWNBEAT)' : ''}`);
+          }
         }
         songRaf = requestAnimationFrame(tick);
       };
@@ -1002,7 +1053,8 @@ let lockedPeriodMs = 0;
 let nextBeatPerfMs = 0;
 let lastLockPerfMs = 0;
 let micBeatCounter = 0;
-let nextIsDownbeat = false;
+let micDownbeatLocked = false;
+let micLockedBeats = 0;
 let beatsPerBar = 4;
 
 async function toggleMicDance() {
@@ -1025,6 +1077,10 @@ async function toggleMicDance() {
     micRingFilled = 0;
     lockedPeriodMs = 0;
     nextBeatPerfMs = 0;
+    micDownbeatLocked = false;
+    micLockedBeats = 0;
+    micBeatCounter = 0;
+    beatsPerBar = 4;
 
     // Linear-resample live mic chunks to 22050 Hz into 5s ring buffer
     const ratio = nativeSr / BT_SR;
@@ -1074,6 +1130,8 @@ async function toggleMicDance() {
         }
         if (peak < 0.015) {
           lockedPeriodMs = 0;
+          micDownbeatLocked = false;
+          micLockedBeats = 0;
           $('beatBpm').textContent = 'BPM: — (quiet)';
           micBusy = false;
           return;
@@ -1083,6 +1141,16 @@ async function toggleMicDance() {
         const peaks = pickBeatPeaks(beat, downbeat, 8, frames - 6, -0.3);
         if (peaks.length >= 3) {
           const winDurSec = winLen / BT_SR;
+          // Infer beatsPerBar if >= 2 downbeats appear in window
+          const dbIndices = [];
+          for (let i = 0; i < peaks.length; i++) {
+            if (peaks[i].isDownbeat) dbIndices.push(i);
+          }
+          if (dbIndices.length >= 2) {
+            const span = dbIndices[dbIndices.length - 1] - dbIndices[dbIndices.length - 2];
+            if (span >= 2 && span <= 8) beatsPerBar = span;
+          }
+
           // Median inter-beat interval
           const ibis = [];
           for (let i = 1; i < peaks.length; i++) {
@@ -1105,11 +1173,21 @@ async function toggleMicDance() {
             }
             nextBeatPerfMs = nextT;
             lastLockPerfMs = nowP;
-            if (lastPeak.isDownbeat) {
-              micBeatCounter = stepCount % beatsPerBar;
+
+            // Anchor beat-in-bar phase from the latest detected downbeat in the window
+            if (dbIndices.length >= 1) {
+              const lastDbIdx = dbIndices[dbIndices.length - 1];
+              const beatsSinceDb = (peaks.length - 1 - lastDbIdx) + stepCount;
+              micBeatCounter = beatsSinceDb % beatsPerBar;
+              micDownbeatLocked = true;
             }
-            $('beatBpm').textContent = `BPM: ${Math.round(60000 / lockedPeriodMs)}`;
-            beatLog(`Beat This! locked @ ${Math.round(60000 / lockedPeriodMs)} BPM (${peaks.length} beats in 5s window)`);
+            const bpm = Math.round(60000 / lockedPeriodMs);
+            const fullBars = Math.floor(micLockedBeats / beatsPerBar);
+            $('beatBpm').textContent = `BPM: ${bpm} · ${micDownbeatLocked ? (beatsPerBar + '/4') : '?'}`;
+            const statusStr = (micDownbeatLocked && fullBars >= 2)
+              ? `${beatsPerBar}/4 sweep active`
+              : `nodding forward (${micDownbeatLocked ? (fullBars + '/2 measures') : 'waiting for downbeat'})`;
+            beatLog(`Beat This! @ ${bpm} BPM — ${statusStr}`);
           }
         }
       } catch (err) {
@@ -1126,9 +1204,14 @@ async function toggleMicDance() {
       const anticMs = parseInt($('anticSlider').value, 10) || 70;
       if (lockedPeriodMs > 0 && nowP - lastLockPerfMs < 3500 && nextBeatPerfMs > 0) {
         if (nowP >= nextBeatPerfMs - anticMs) {
-          const isDb = (micBeatCounter % beatsPerBar) === 0;
+          const isDb = micDownbeatLocked && (micBeatCounter === 0);
+          const fullBars = Math.floor(micLockedBeats / beatsPerBar);
+          const sweepLocked = micDownbeatLocked && (fullBars >= 2);
+          const bpbToSend = sweepLocked ? beatsPerBar : 0;
           flashBeatDot(micBeatCounter % 4, isDb);
-          triggerRobotBeat(isDb, isDb ? 95 : 78);
+          triggerRobotBeat(isDb, isDb ? 90 : 75, micBeatCounter, bpbToSend);
+
+          if (micDownbeatLocked) micLockedBeats++;
           micBeatCounter = (micBeatCounter + 1) % beatsPerBar;
           nextBeatPerfMs += lockedPeriodMs;
         }
