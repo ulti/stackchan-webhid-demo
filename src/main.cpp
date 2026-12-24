@@ -14,33 +14,43 @@
 using namespace sc_hid;
 
 // ============================================================================
-// Custom Vendor-Defined USB HID Device (Usage Page 0xFF00)
+// Custom Vendor-Defined USB HID Device (Usage Page 0xFF00, single Report ID 1)
+// Mirrors Espressif USBHIDVendor descriptor layout so esp_hid_parse_report_map
+// and TinyUSB always accept it cleanly.
 // ============================================================================
 static const uint8_t kHidReportDescriptor[] = {
     0x06, 0x00, 0xFF,        // Usage Page (Vendor Defined 0xFF00)
     0x09, 0x01,              // Usage (0x01)
     0xA1, 0x01,              // Collection (Application)
-    // Output Report ID 1: Host -> StackChan (31 bytes)
     0x85, kReportIdOut,      //   Report ID (1)
+    // Input Report (StackChan -> Host, 31 bytes)
     0x09, 0x02,              //   Usage (0x02)
     0x15, 0x00,              //   Logical Minimum (0)
     0x26, 0xFF, 0x00,        //   Logical Maximum (255)
     0x75, 0x08,              //   Report Size (8)
     0x95, kPayloadSize,      //   Report Count (31)
-    0x91, 0x02,              //   Output (Data, Var, Abs)
-    // Input Report ID 2: StackChan -> Host (31 bytes)
-    0x85, kReportIdIn,       //   Report ID (2)
+    0x81, 0x02,              //   Input (Data, Var, Abs)
+    // Output Report (Host -> StackChan, 31 bytes)
     0x09, 0x03,              //   Usage (0x03)
     0x15, 0x00,              //   Logical Minimum (0)
     0x26, 0xFF, 0x00,        //   Logical Maximum (255)
     0x75, 0x08,              //   Report Size (8)
     0x95, kPayloadSize,      //   Report Count (31)
-    0x81, 0x02,              //   Input (Data, Var, Abs)
+    0x91, 0x02,              //   Output (Data, Var, Abs)
+    // Feature Report (31 bytes)
+    0x09, 0x04,              //   Usage (0x04)
+    0x15, 0x00,              //   Logical Minimum (0)
+    0x26, 0xFF, 0x00,        //   Logical Maximum (255)
+    0x75, 0x08,              //   Report Size (8)
+    0x95, kPayloadSize,      //   Report Count (31)
+    0xB1, 0x02,              //   Feature (Data, Var, Abs)
     0xC0                     // End Collection
 };
 
 static USBHID sHid;
 static QueueHandle_t sOutQueue = nullptr;
+static volatile bool sDescRequested = false;
+static bool sUsbBeginOk = false;
 
 class StackChanWebHID : public USBHIDDevice {
 public:
@@ -61,13 +71,20 @@ public:
     }
 
     bool sendTelemetry(const uint8_t* payload) {
-        if (!sHid.ready()) return false;
-        return sHid.SendReport(kReportIdIn, payload, kPayloadSize);
+        if (!(bool)USB || !sHid.ready()) return false;
+        return sHid.SendReport(kReportIdIn, payload, kPayloadSize, 0);
     }
 
     uint16_t _onGetDescriptor(uint8_t* buffer) override {
+        sDescRequested = true;
         memcpy(buffer, kHidReportDescriptor, sizeof(kHidReportDescriptor));
         return sizeof(kHidReportDescriptor);
+    }
+
+    uint16_t _onGetFeature(uint8_t report_id, uint8_t* buffer, uint16_t len) override {
+        if (report_id != kReportIdOut || !buffer) return 0;
+        memset(buffer, 0, len);
+        return len;
     }
 
     void _onOutput(uint8_t report_id, const uint8_t* buffer, uint16_t len) override {
@@ -639,17 +656,19 @@ static void sendHidTelemetry(uint32_t now) {
 void setup() {
     sOutQueue = xQueueCreate(16, sizeof(OutPacket));
 
-    // Configure USB Device Identity & start TinyUSB HID BEFORE USB.begin()
+    M5StackChan.begin();
+    // Ensure USB-C port is in Device mode (do NOT drive 5V OTG boost onto USB VBUS!)
+    M5.Power.setUsbOutput(false);
+    M5.Speaker.setVolume(140);
+    ltr553::begin();
+
+    // Configure USB Device Identity & start TinyUSB HID
     USB.VID(0x303A);
     USB.PID(0x8123);
     USB.manufacturerName("M5Stack");
     USB.productName("StackChan WebHID Pet");
     sWebHid.begin();
-    USB.begin();
-
-    M5StackChan.begin();
-    M5.Speaker.setVolume(140);
-    ltr553::begin();
+    sUsbBeginOk = USB.begin();
 
     sAvatar.begin(M5StackChan.Display());
     sLastInteractionMs = millis();
@@ -658,7 +677,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan HID v0.1.3", 3000);
+    setSpeech("StackChan HID v0.1.4", 3000);
 }
 
 void loop() {
@@ -681,7 +700,9 @@ void loop() {
     static uint32_t lastFrameMs = 0;
     if (now - lastFrameMs >= 33) {
         lastFrameMs = now;
-        sFace.hidConnected = sWebHid.ready();
+        sFace.hidConnected = (bool)USB;
+        sFace.usbBeginOk = sUsbBeginOk;
+        sFace.hidDescReq = sDescRequested;
         sFace.petMode = sPetMode;
         sFace.nowMs = now;
         sAvatar.draw(sFace);

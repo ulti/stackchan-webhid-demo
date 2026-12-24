@@ -176,9 +176,10 @@
 <body>
 
 <header>
-  <h1><span class="dot" id="statusDot"></span> StackChan WebHID <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.1.3</span></h1>
+  <h1><span class="dot" id="statusDot"></span> StackChan WebHID <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.1.4</span></h1>
   <div class="row">
     <button id="btnConnect" class="primary">Connect USB HID</button>
+    <button onclick="inspectUsb()" title="List any USB device Android sees">🔍 USB</button>
   </div>
 </header>
 
@@ -249,7 +250,7 @@
 
 <!-- Live Sensor Telemetry -->
 <div class="card">
-  <h2><span>Live Sensors (Input Report ID 2)</span><span id="gestureBadge">—</span></h2>
+  <h2><span>Live Sensors (Input Report ID 1)</span><span id="gestureBadge">—</span></h2>
   <div class="stat-grid">
     <div class="stat">
       <div class="k">Top Touch (F/M/B)</div>
@@ -277,7 +278,7 @@
 
 <!-- Firmware Flasher & Download -->
 <div class="card">
-  <h2><span>Firmware Flasher (v0.1.3 · ESP32-S3 · 0x0)</span><span id="flashStatus">Ready</span></h2>
+  <h2><span>Firmware Flasher (v0.1.4 · ESP32-S3 · 0x0)</span><span id="flashStatus">Ready</span></h2>
   <div class="row" style="margin-bottom:8px">
     <button id="btnBootMode" onclick="enterBootloader()" disabled title="Send HID command to reboot StackChan into Download Mode">Reboot to Download Mode (HID)</button>
   </div>
@@ -300,7 +301,7 @@
 
 <script>
 const REPORT_OUT = 1;
-const REPORT_IN  = 2;
+const REPORT_IN  = 1;
 const PAYLOAD_LEN = 31;
 
 let device = null;
@@ -358,19 +359,37 @@ $('btnConnect').addEventListener('click', async () => {
     return;
   }
   try {
-    const devs = await navigator.hid.requestDevice({
-      filters: [{ usagePage: 0xFF00 }, { vendorId: 0x303A, productId: 0x8123 }]
-    });
-    if (!devs.length) return;
+    const devs = await navigator.hid.requestDevice({ filters: [] });
+    if (!devs.length) {
+      logLine('Picker closed / no HID device selected.');
+      return;
+    }
     device = devs[0];
     if (!device.opened) await device.open();
     device.addEventListener('inputreport', onInputReport);
     updateConnUi(true);
-    logLine(`Connected: ${device.productName} (VID 0x${device.vendorId.toString(16)}, PID 0x${device.productId.toString(16)})`);
+    const cols = device.collections.map(c => `UP=0x${c.usagePage.toString(16)} U=0x${c.usage.toString(16)}`).join(', ');
+    logLine(`Connected: ${device.productName} (0x${device.vendorId.toString(16)}:0x${device.productId.toString(16)}) [${cols}]`);
   } catch (e) {
     logLine('Connect failed: ' + e.message);
   }
 });
+
+async function inspectUsb() {
+  if (!('usb' in navigator)) {
+    logLine('WebUSB not available.');
+    return;
+  }
+  try {
+    const d = await navigator.usb.requestDevice({ filters: [] });
+    const ifaces = d.configuration?.interfaces.map(i =>
+      i.alternates.map(a => `#${i.interfaceNumber}:cls=0x${a.interfaceClass.toString(16)}/sub=0x${a.interfaceSubclass.toString(16)}/pro=0x${a.interfaceProtocol.toString(16)}`).join('|')
+    ).join(', ') || 'none';
+    logLine(`USB saw: "${d.productName}" (0x${d.vendorId.toString(16)}:0x${d.productId.toString(16)}) ifaces=[${ifaces}]`);
+  } catch (e) {
+    logLine('USB inspect: ' + e.message);
+  }
+}
 
 navigator.hid?.addEventListener('disconnect', e => {
   if (device && e.device === device) {

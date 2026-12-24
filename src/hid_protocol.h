@@ -6,7 +6,7 @@ namespace sc_hid {
 // Custom Vendor-Defined HID Usage Page (avoids OS keyboard/mouse interception and WebHID blocklist)
 static constexpr uint16_t kUsagePage = 0xFF00;
 static constexpr uint8_t  kReportIdOut = 1; // Browser -> StackChan
-static constexpr uint8_t  kReportIdIn  = 2; // StackChan -> Browser
+static constexpr uint8_t  kReportIdIn  = 1; // StackChan -> Browser (same ID, standard vendor HID layout)
 static constexpr size_t   kPayloadSize = 31;
 
 enum Expression : uint8_t {

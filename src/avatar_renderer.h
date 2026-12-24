@@ -21,6 +21,8 @@ public:
         float breath = 0.0f;       // -1.0 .. 1.0
         uint8_t affection = 50;    // 0 .. 100
         bool hidConnected = false;
+        bool usbBeginOk = false;
+        bool hidDescReq = false;
         bool petMode = true;
         char speech[32] = {0};
         uint32_t nowMs = 0;
@@ -218,15 +220,19 @@ private:
     }
 
     void drawTopHud(const State& s) {
-        // Left: USB HID status pill
+        // Left: USB HID status pill (B=begin, M=mounted, D=HID descriptor fetched)
         uint16_t hidCol = s.hidConnected
                               ? _canvas.color565(60, 230, 140)
-                              : _canvas.color565(100, 110, 130);
-        _canvas.fillCircle(14, 14, 5, hidCol);
+                              : _canvas.color565(130, 145, 170);
+        _canvas.fillCircle(12, 14, 5, hidCol);
         _canvas.setTextSize(1);
         _canvas.setTextColor(hidCol);
-        _canvas.setCursor(24, 10);
-        _canvas.print(s.hidConnected ? "HID" : "USB");
+        _canvas.setCursor(21, 10);
+        _canvas.printf("%s B%d M%d D%d",
+                       s.hidConnected ? "HID" : "USB",
+                       s.usbBeginOk ? 1 : 0,
+                       s.hidConnected ? 1 : 0,
+                       s.hidDescReq ? 1 : 0);
 
         // Center: PET badge
         if (s.petMode) {
