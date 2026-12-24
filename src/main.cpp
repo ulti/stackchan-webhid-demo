@@ -3,6 +3,7 @@
 #include <USB.h>
 #include <USBHID.h>
 #include <USBVendor.h>
+#include <USBAudioCard.h>
 #include <esp32-hal-tinyusb.h>
 
 extern "C" {
@@ -104,8 +105,88 @@ public:
 
 static StackChanWebHID sWebHid;
 static USBVendor sVendor;
+static USBAudioCard sAudio(48000, UAC_BPS_16, UAC_SPK_STEREO, UAC_MIC_NONE);
 static bool sVendorPeerActive = false;
 static constexpr uint8_t kVendorMagic = 0x53; // 'S' sync byte for 32-byte WebUSB bulk frames
+
+// ============================================================================
+// System USB Audio Speaker (48 kHz 16-bit Stereo -> Mono I2S + Live Lip-Sync)
+// ============================================================================
+static constexpr size_t kPcmChunkSamples = 512; // ~10.67 ms @ 48 kHz
+static constexpr size_t kPcmRingSlots    = 16;  // ~170 ms ring buffer
+static int16_t sPcmRing[kPcmRingSlots][kPcmChunkSamples];
+static volatile uint32_t sPcmWriteSlot = 0;
+static volatile uint32_t sPcmReadSlot  = 0;
+static size_t sPcmFillPos = 0;
+static int32_t sPcmPeakAcc = 0;
+static volatile float sAudioLevel = 0.0f;
+static volatile uint32_t sLastAudioMs = 0;
+static volatile bool sAudioStreaming = false;
+static float sManualMouthOpen = 0.0f;
+
+static void onUsbAudioData(void* data, uint16_t len) {
+    if (!data || len < 4) return;
+    // Apply host USB volume & mute curve
+    sAudio.applyVolume(data, len);
+
+    const int16_t* samples = static_cast<const int16_t*>(data);
+    size_t stereoFrames = len / 4; // 2 channels * 2 bytes
+
+    for (size_t i = 0; i < stereoFrames; ++i) {
+        int32_t mono = (static_cast<int32_t>(samples[i * 2]) + static_cast<int32_t>(samples[i * 2 + 1])) >> 1;
+        int32_t absVal = mono < 0 ? -mono : mono;
+        if (absVal > sPcmPeakAcc) sPcmPeakAcc = absVal;
+
+        uint32_t wIdx = sPcmWriteSlot % kPcmRingSlots;
+        sPcmRing[wIdx][sPcmFillPos++] = static_cast<int16_t>(mono);
+
+        if (sPcmFillPos >= kPcmChunkSamples) {
+            // Update lip-sync envelope (~0.0 .. 1.0)
+            float lvl = static_cast<float>(sPcmPeakAcc) / 14000.0f;
+            if (lvl > 1.0f) lvl = 1.0f;
+            sAudioLevel = sAudioLevel * 0.45f + lvl * 0.55f;
+            sPcmPeakAcc = 0;
+            sLastAudioMs = millis();
+
+            sPcmFillPos = 0;
+            uint32_t nextW = sPcmWriteSlot + 1;
+            // Drop oldest unread chunk if producer outruns consumer (keep low latency)
+            if (nextW - sPcmReadSlot >= kPcmRingSlots - 2) {
+                sPcmReadSlot = nextW - (kPcmRingSlots - 3);
+            }
+            sPcmWriteSlot = nextW;
+        }
+    }
+}
+
+static void onUsbAudioEvent(void* arg, esp_event_base_t base, int32_t id, void* eventData) {
+    if (base == ARDUINO_USB_AUDIO_CARD_EVENTS && id == ARDUINO_USB_AUDIO_CARD_INTERFACE_ENABLE_EVENT) {
+        auto* ev = static_cast<arduino_usb_audio_card_event_data_t*>(eventData);
+        if (ev && ev->interface_enable.interface == UAC_INTERFACE_SPK) {
+            sAudioStreaming = ev->interface_enable.enable;
+            if (!sAudioStreaming) {
+                sAudioLevel = 0.0f;
+            }
+        }
+    }
+}
+
+static void audioFeedTask(void* param) {
+    (void)param;
+    for (;;) {
+        bool fed = false;
+        while (sPcmReadSlot != sPcmWriteSlot && M5.Speaker.isPlaying(0) < 2) {
+            uint32_t rIdx = sPcmReadSlot % kPcmRingSlots;
+            if (M5.Speaker.playRaw(sPcmRing[rIdx], kPcmChunkSamples, 48000, false, 1, 0, false)) {
+                sPcmReadSlot = sPcmReadSlot + 1;
+                fed = true;
+            } else {
+                break;
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(fed ? 1 : 3));
+    }
+}
 
 // ============================================================================
 // LTR-553 Proximity Sensor (Internal I2C @ 0x23)
@@ -233,7 +314,7 @@ static void playSoundPreset(uint8_t preset, uint16_t customFreq = 0, uint16_t cu
 static void updateAudio(uint32_t now) {
     if (sNoteIdx < sNoteCount && now >= sNextNoteMs) {
         const auto& n = sNoteBuf[sNoteIdx++];
-        M5.Speaker.tone(n.freq, n.durMs);
+        M5.Speaker.tone(n.freq, n.durMs, 1); // Channel 1 so chimes mix with USB audio on channel 0
         sNextNoteMs = now + n.delayAfterMs;
     }
 }
@@ -376,7 +457,8 @@ static void handleHidPacket(const OutPacket& pkt) {
         case CMD_SET_EXPRESSION: {
             uint8_t e = d[1];
             if (e < EXPR_COUNT) sFace.expr = static_cast<Expression>(e);
-            sFace.mouthOpen = constrain(d[2], 0, 100) / 100.0f;
+            sManualMouthOpen = constrain(d[2], 0, 100) / 100.0f;
+            sFace.mouthOpen = sManualMouthOpen;
             sFace.gazeX = constrain(static_cast<int8_t>(d[3]), -100, 100) / 100.0f;
             sFace.gazeY = constrain(static_cast<int8_t>(d[4]), -100, 100) / 100.0f;
             sMoodRevertMs = 0; // Manual expression sticks
@@ -709,19 +791,32 @@ void setup() {
     M5StackChan.begin();
     // Ensure USB-C port is in Device mode (do NOT drive 5V OTG boost onto USB VBUS!)
     M5.Power.setUsbOutput(false);
-    M5.Speaker.setVolume(140);
+
+    // Match I2S speaker sample rate to 48 kHz USB Audio for clean, low-jitter playback
+    auto spkCfg = M5.Speaker.config();
+    spkCfg.sample_rate = 48000;
+    spkCfg.dma_buf_count = 8;
+    spkCfg.dma_buf_len = 256;
+    M5.Speaker.config(spkCfg);
+    M5.Speaker.begin();
+    M5.Speaker.setVolume(210);
     ltr553::begin();
 
-    // Configure USB Device Identity & start composite TinyUSB (HID 0x03 + WebUSB Vendor 0xFF)
+    // Configure USB Device Identity & start composite TinyUSB (HID 0x03 + WebUSB Vendor 0xFF + UAC1 Speaker)
     USB.VID(0x303A);
-    USB.PID(0x8123);
+    USB.PID(0x8124); // Bump PID so OS re-reads new composite Audio + Vendor + HID descriptors
     USB.manufacturerName("M5Stack");
-    USB.productName("StackChan WebHID Pet");
+    USB.productName("StackChan USB Speaker");
     USB.webUSB(true);
     USB.webUSBURL("https://ulti.github.io/stackchan-webhid-demo/");
     sWebHid.begin();
     sVendor.begin();
+    sAudio.onData(onUsbAudioData);
+    sAudio.onEvent(onUsbAudioEvent);
+    sAudio.begin();
     sUsbBeginOk = USB.begin();
+
+    xTaskCreatePinnedToCore(audioFeedTask, "audio_feed", 4096, nullptr, 2, nullptr, 0);
 
     sAvatar.begin(M5StackChan.Display());
     sLastInteractionMs = millis();
@@ -730,7 +825,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan HID v0.1.6", 3000);
+    setSpeech("StackChan Audio v0.2.0", 3000);
 }
 
 void loop() {
@@ -756,6 +851,13 @@ void loop() {
     static uint32_t lastFrameMs = 0;
     if (now - lastFrameMs >= 33) {
         lastFrameMs = now;
+        // Live lip-sync when USB Audio is actively streaming
+        if (now - sLastAudioMs < 180) {
+            sFace.mouthOpen = sAudioLevel;
+        } else {
+            sAudioLevel *= 0.7f;
+            sFace.mouthOpen = (sAudioLevel > 0.03f) ? sAudioLevel : sManualMouthOpen;
+        }
         sFace.hidConnected = (bool)USB;
         sFace.usbBeginOk = sUsbBeginOk;
         sFace.hidDescReq = sDescRequested;
