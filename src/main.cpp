@@ -2,6 +2,7 @@
 #include <M5StackChan.h>
 #include <USB.h>
 #include <USBHID.h>
+#include <USBVendor.h>
 #include <esp32-hal-tinyusb.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -97,6 +98,9 @@ public:
 };
 
 static StackChanWebHID sWebHid;
+static USBVendor sVendor;
+static bool sVendorPeerActive = false;
+static constexpr uint8_t kVendorMagic = 0x53; // 'S' sync byte for 32-byte WebUSB bulk frames
 
 // ============================================================================
 // LTR-553 Proximity Sensor (Internal I2C @ 0x23)
@@ -648,6 +652,42 @@ static void sendHidTelemetry(uint32_t now) {
     write_u16(p + 29, static_cast<uint16_t>(now / 1000));
 
     sWebHid.sendTelemetry(p);
+
+    // Also stream over WebUSB Vendor (cls=0xFF) once a WebUSB host has connected
+    if (sVendorPeerActive && sVendor.mounted()) {
+        uint8_t frame[1 + kPayloadSize];
+        frame[0] = kVendorMagic;
+        memcpy(frame + 1, p, kPayloadSize);
+        if (sVendor.write(frame, sizeof(frame)) == sizeof(frame)) {
+            sVendor.flush();
+        }
+    }
+}
+
+static void pollVendorUsb() {
+    static uint8_t rxBuf[1 + kPayloadSize];
+    static size_t rxPos = 0;
+
+    while (sVendor.available() > 0) {
+        int b = sVendor.read();
+        if (b < 0) break;
+        sVendorPeerActive = true;
+        uint8_t byteVal = static_cast<uint8_t>(b);
+        if (rxPos == 0) {
+            if (byteVal != kVendorMagic) continue; // Resync to magic byte
+            rxBuf[rxPos++] = byteVal;
+        } else {
+            rxBuf[rxPos++] = byteVal;
+            if (rxPos == sizeof(rxBuf)) {
+                OutPacket pkt{};
+                memcpy(pkt.data, rxBuf + 1, kPayloadSize);
+                rxPos = 0;
+                if (pkt.data[0] != 0x00) { // 0x00 = ping/keepalive
+                    handleHidPacket(pkt);
+                }
+            }
+        }
+    }
 }
 
 // ============================================================================
@@ -662,12 +702,15 @@ void setup() {
     M5.Speaker.setVolume(140);
     ltr553::begin();
 
-    // Configure USB Device Identity & start TinyUSB HID
+    // Configure USB Device Identity & start composite TinyUSB (HID 0x03 + WebUSB Vendor 0xFF)
     USB.VID(0x303A);
     USB.PID(0x8123);
     USB.manufacturerName("M5Stack");
     USB.productName("StackChan WebHID Pet");
+    USB.webUSB(true);
+    USB.webUSBURL("https://ulti.github.io/stackchan-webhid-demo/");
     sWebHid.begin();
+    sVendor.begin();
     sUsbBeginOk = USB.begin();
 
     sAvatar.begin(M5StackChan.Display());
@@ -677,7 +720,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan HID v0.1.4", 3000);
+    setSpeech("StackChan HID v0.1.5", 3000);
 }
 
 void loop() {
@@ -690,6 +733,9 @@ void loop() {
     while (sOutQueue && xQueueReceive(sOutQueue, &pkt, 0) == pdTRUE) {
         handleHidPacket(pkt);
     }
+
+    // Process incoming WebUSB Vendor (cls=0xFF) commands
+    pollVendorUsb();
 
     updatePetBehaviors(now);
     updateAudio(now);

@@ -176,10 +176,10 @@
 <body>
 
 <header>
-  <h1><span class="dot" id="statusDot"></span> StackChan WebHID <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.1.4</span></h1>
+  <h1><span class="dot" id="statusDot"></span> StackChan USB <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.1.5</span></h1>
   <div class="row">
-    <button id="btnConnect" class="primary">Connect USB HID</button>
-    <button onclick="inspectUsb()" title="List any USB device Android sees">🔍 USB</button>
+    <button id="btnConnectUsb" class="primary">Connect WebUSB</button>
+    <button id="btnConnect">Connect WebHID</button>
   </div>
 </header>
 
@@ -278,9 +278,9 @@
 
 <!-- Firmware Flasher & Download -->
 <div class="card">
-  <h2><span>Firmware Flasher (v0.1.4 · ESP32-S3 · 0x0)</span><span id="flashStatus">Ready</span></h2>
+  <h2><span>Firmware Flasher (v0.1.5 · ESP32-S3 · 0x0)</span><span id="flashStatus">Ready</span></h2>
   <div class="row" style="margin-bottom:8px">
-    <button id="btnBootMode" onclick="enterBootloader()" disabled title="Send HID command to reboot StackChan into Download Mode">Reboot to Download Mode (HID)</button>
+    <button id="btnBootMode" onclick="enterBootloader()" disabled title="Reboot StackChan into Download Mode over USB">Reboot to Download Mode</button>
   </div>
   <div class="row" style="margin-bottom:8px">
     <button id="btnFlashSerial" class="primary" onclick="flashFirmware('serial')">⚡ Flash via Web Serial</button>
@@ -303,8 +303,15 @@
 const REPORT_OUT = 1;
 const REPORT_IN  = 1;
 const PAYLOAD_LEN = 31;
+const VENDOR_MAGIC = 0x53;
 
-let device = null;
+let device = null;       // WebHID HIDDevice
+let usbDev = null;       // WebUSB USBDevice (cls=0xFF vendor interface)
+let usbIface = -1;
+let usbEpIn = -1;
+let usbEpOut = -1;
+let usbReading = false;
+
 let curExpr = 0;
 let curMouth = 0;
 let petMode = true;
@@ -323,18 +330,36 @@ function logLine(msg) {
   $('log').textContent = msg;
 }
 
-if (!('hid' in navigator)) {
-  showWarn('WebHID (navigator.hid) is not available here. Make sure you are using Chrome 158+ on Android 17+ (or desktop Chrome/Edge) over HTTPS or localhost.');
+if (!('hid' in navigator) && !('usb' in navigator)) {
+  showWarn('Neither WebUSB nor WebHID is available here. Use Chrome/Edge over HTTPS or localhost.');
+}
+
+function isConnected() {
+  return (device && device.opened) || (usbDev && usbDev.opened && usbEpOut >= 0);
 }
 
 async function sendOut(bytes) {
-  if (!device || !device.opened) return;
   const buf = new Uint8Array(PAYLOAD_LEN);
   buf.set(bytes.slice(0, PAYLOAD_LEN));
-  try {
-    await device.sendReport(REPORT_OUT, buf);
-  } catch (e) {
-    logLine('sendReport error: ' + e.message);
+
+  if (usbDev && usbDev.opened && usbEpOut >= 0) {
+    const frame = new Uint8Array(1 + PAYLOAD_LEN);
+    frame[0] = VENDOR_MAGIC;
+    frame.set(buf, 1);
+    try {
+      await usbDev.transferOut(usbEpOut, frame);
+    } catch (e) {
+      logLine('WebUSB TX error: ' + e.message);
+    }
+    return;
+  }
+
+  if (device && device.opened) {
+    try {
+      await device.sendReport(REPORT_OUT, buf);
+    } catch (e) {
+      logLine('WebHID sendReport error: ' + e.message);
+    }
   }
 }
 
@@ -350,12 +375,119 @@ function setU16(arr, offset, val) {
   arr[offset + 1] = (v >> 8) & 0xFF;
 }
 
-// Connect / Disconnect
+// Connect / Disconnect WebUSB (cls=0xFF Vendor interface)
+$('btnConnectUsb').addEventListener('click', async () => {
+  if (usbDev && usbDev.opened) {
+    await disconnectUsb();
+    return;
+  }
+  if (!('usb' in navigator)) {
+    logLine('WebUSB not available in this browser.');
+    return;
+  }
+  try {
+    const d = await navigator.usb.requestDevice({
+      filters: [{ vendorId: 0x303A }]
+    });
+    if (!d.opened) await d.open();
+    if (!d.configuration) await d.selectConfiguration(1);
+
+    let foundIface = -1, epIn = -1, epOut = -1;
+    for (const iface of d.configuration.interfaces) {
+      for (const alt of iface.alternates) {
+        if (alt.interfaceClass === 0xFF) {
+          foundIface = iface.interfaceNumber;
+          for (const ep of alt.endpoints) {
+            if (ep.direction === 'in')  epIn  = ep.endpointNumber;
+            if (ep.direction === 'out') epOut = ep.endpointNumber;
+          }
+        }
+      }
+    }
+    if (foundIface < 0 || epIn < 0 || epOut < 0) {
+      throw new Error('No Vendor (0xFF) interface found. Flash v0.1.5 first!');
+    }
+    await d.claimInterface(foundIface);
+    usbDev = d;
+    usbIface = foundIface;
+    usbEpIn = epIn;
+    usbEpOut = epOut;
+    updateConnUi();
+    logLine(`WebUSB Connected: ${d.productName} (iface #${foundIface}, epIn=${epIn}, epOut=${epOut})`);
+
+    // Send 0x00 ping so firmware starts streaming telemetry over WebUSB
+    await sendOut(new Uint8Array([0x00]));
+    startUsbReadLoop();
+  } catch (e) {
+    logLine('WebUSB connect failed: ' + e.message);
+  }
+});
+
+async function disconnectUsb() {
+  usbReading = false;
+  const d = usbDev;
+  const iface = usbIface;
+  usbDev = null;
+  usbIface = -1;
+  usbEpIn = -1;
+  usbEpOut = -1;
+  if (d) {
+    try { if (iface >= 0) await d.releaseInterface(iface); } catch (_) {}
+    try { await d.close(); } catch (_) {}
+  }
+  updateConnUi();
+  logLine('WebUSB disconnected.');
+}
+
+async function startUsbReadLoop() {
+  usbReading = true;
+  let stash = new Uint8Array(0);
+  while (usbReading && usbDev && usbDev.opened) {
+    try {
+      const res = await usbDev.transferIn(usbEpIn, 64);
+      if (res.status === 'ok' && res.data && res.data.byteLength > 0) {
+        const chunk = new Uint8Array(res.data.buffer, res.data.byteOffset, res.data.byteLength);
+        const combined = new Uint8Array(stash.length + chunk.length);
+        combined.set(stash, 0);
+        combined.set(chunk, stash.length);
+        let offset = 0;
+        while (offset + 1 + PAYLOAD_LEN <= combined.length) {
+          if (combined[offset] !== VENDOR_MAGIC) {
+            offset++;
+            continue;
+          }
+          const payload = combined.slice(offset + 1, offset + 1 + PAYLOAD_LEN);
+          parseTelemetry(new DataView(payload.buffer));
+          offset += 1 + PAYLOAD_LEN;
+        }
+        stash = combined.slice(offset);
+      }
+    } catch (e) {
+      if (usbReading) {
+        logLine('WebUSB disconnected: ' + e.message);
+        await disconnectUsb();
+      }
+      break;
+    }
+  }
+}
+
+navigator.usb?.addEventListener('disconnect', e => {
+  if (usbDev && e.device === usbDev) {
+    disconnectUsb();
+  }
+});
+
+// Connect / Disconnect WebHID (cls=0x03 HID interface)
 $('btnConnect').addEventListener('click', async () => {
   if (device && device.opened) {
     await device.close();
     device = null;
-    updateConnUi(false);
+    updateConnUi();
+    return;
+  }
+  if (!('hid' in navigator)) {
+    logLine('WebHID not available in this browser — use Connect WebUSB instead.');
     return;
   }
   try {
@@ -367,58 +499,50 @@ $('btnConnect').addEventListener('click', async () => {
     device = devs[0];
     if (!device.opened) await device.open();
     device.addEventListener('inputreport', onInputReport);
-    updateConnUi(true);
+    updateConnUi();
     const cols = device.collections.map(c => `UP=0x${c.usagePage.toString(16)} U=0x${c.usage.toString(16)}`).join(', ');
-    logLine(`Connected: ${device.productName} (0x${device.vendorId.toString(16)}:0x${device.productId.toString(16)}) [${cols}]`);
+    logLine(`WebHID Connected: ${device.productName} (0x${device.vendorId.toString(16)}:0x${device.productId.toString(16)}) [${cols}]`);
   } catch (e) {
-    logLine('Connect failed: ' + e.message);
+    logLine('WebHID connect failed: ' + e.message);
   }
 });
-
-async function inspectUsb() {
-  if (!('usb' in navigator)) {
-    logLine('WebUSB not available.');
-    return;
-  }
-  try {
-    const d = await navigator.usb.requestDevice({ filters: [] });
-    const ifaces = d.configuration?.interfaces.map(i =>
-      i.alternates.map(a => `#${i.interfaceNumber}:cls=0x${a.interfaceClass.toString(16)}/sub=0x${a.interfaceSubclass.toString(16)}/pro=0x${a.interfaceProtocol.toString(16)}`).join('|')
-    ).join(', ') || 'none';
-    logLine(`USB saw: "${d.productName}" (0x${d.vendorId.toString(16)}:0x${d.productId.toString(16)}) ifaces=[${ifaces}]`);
-  } catch (e) {
-    logLine('USB inspect: ' + e.message);
-  }
-}
 
 navigator.hid?.addEventListener('disconnect', e => {
   if (device && e.device === device) {
     device = null;
-    updateConnUi(false);
-    logLine('Device disconnected.');
+    updateConnUi();
+    logLine('WebHID disconnected.');
   }
 });
 
-function updateConnUi(connected) {
-  $('statusDot').className = connected ? 'dot ok' : 'dot';
-  $('btnConnect').textContent = connected ? 'Disconnect' : 'Connect USB HID';
-  $('btnConnect').className = connected ? 'danger' : 'primary';
-  $('btnBootMode').disabled = !connected;
+function updateConnUi() {
+  const usbOn = !!(usbDev && usbDev.opened);
+  const hidOn = !!(device && device.opened);
+  const anyOn = usbOn || hidOn;
+  $('statusDot').className = anyOn ? 'dot ok' : 'dot';
+  $('btnConnectUsb').textContent = usbOn ? 'Disconnect WebUSB' : 'Connect WebUSB';
+  $('btnConnectUsb').className = usbOn ? 'danger' : 'primary';
+  $('btnConnect').textContent = hidOn ? 'Disconnect WebHID' : 'Connect WebHID';
+  $('btnConnect').className = hidOn ? 'danger' : '';
+  $('btnBootMode').disabled = !anyOn;
 }
 
 async function enterBootloader() {
-  if (!device || !device.opened) return;
-  flashLog('Sending HID command to reboot into Download Mode...');
+  if (!isConnected()) return;
+  flashLog('Sending command to reboot into Download Mode...');
   await sendOut(new Uint8Array([0xFE, 0xB0, 0x07]));
   setTimeout(() => {
     flashLog('StackChan should now be in Download Mode (screen off). Tap Flash!');
   }, 400);
 }
 
-// Parse Input Report ID 2 (Telemetry)
 function onInputReport(event) {
   if (event.reportId !== REPORT_IN) return;
-  const dv = event.data;
+  parseTelemetry(event.data);
+}
+
+// Parse 31-byte telemetry payload (shared by WebUSB and WebHID)
+function parseTelemetry(dv) {
   if (dv.byteLength < 31) return;
 
   const seq   = dv.getUint8(0);
