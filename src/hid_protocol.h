@@ -33,6 +33,7 @@ enum Command : uint8_t {
     CMD_SET_SPEECH     = 0x09, // uint8 len (0..29), char[29]
     CMD_SET_TORQUE     = 0x0A, // uint8 enabled (0/1)
     CMD_PLAY_ANIM      = 0x0B, // uint8 anim (1=nod, 2=shake_no, 3=wiggle, 4=pet, 5=curious)
+    CMD_ENTER_BOOT     = 0xFE, // magic bytes [0xB0, 0x07] -> reboot into USB ROM download mode
 };
 
 enum LedEffect : uint8_t {

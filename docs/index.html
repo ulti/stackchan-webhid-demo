@@ -275,18 +275,27 @@
   <div id="log">Not connected. Plug StackChan via USB-C and tap "Connect USB HID".</div>
 </div>
 
-<!-- Firmware Download -->
+<!-- Firmware Flasher & Download -->
 <div class="card">
-  <h2><span>Firmware Image (CoreS3 + StackChan Base)</span><span>ESP32-S3 · 0x0</span></h2>
+  <h2><span>Firmware Flasher (ESP32-S3 · 0x0)</span><span id="flashStatus">Ready</span></h2>
   <div class="row" style="margin-bottom:8px">
+    <button id="btnBootMode" onclick="enterBootloader()" disabled title="Send HID command to reboot StackChan into Download Mode">Reboot to Download Mode (HID)</button>
+  </div>
+  <div class="row" style="margin-bottom:8px">
+    <button id="btnFlashSerial" class="primary" onclick="flashFirmware('serial')">⚡ Flash via Web Serial</button>
+    <button id="btnFlashUsb" class="primary" onclick="flashFirmware('webusb')">⚡ Flash via WebUSB (Android)</button>
     <a href="./stackchan-webhid-pet-demo.bin" download="stackchan-webhid-pet-demo.bin" style="text-decoration:none">
-      <button class="primary" type="button">⬇ Download stackchan-webhid-pet-demo.bin</button>
+      <button type="button">⬇ Download .bin</button>
     </a>
   </div>
-  <div style="font-size:0.78rem;color:var(--muted);line-height:1.45">
-    Merged factory image (bootloader + partitions + app). Flash at offset <b>0x0</b> (<b>ESP32-S3</b>, DIO, 80 MHz, 16 MB).<br />
-    <b>Download Mode:</b> Plug USB-C into the base port, hold <b>RST</b> (next to microSD) for ~3s until the green LED lights up, then release.
+  <div class="row" style="margin-bottom:8px;font-size:0.78rem;color:var(--muted)">
+    <label for="customBin">Optional local .bin:</label>
+    <input type="file" id="customBin" accept=".bin" style="font-size:0.78rem;color:var(--text);max-width:220px" />
   </div>
+  <div class="bar-wrap" style="height:12px;margin-bottom:8px">
+    <div class="bar green" id="flashBar" style="width:0%"></div>
+  </div>
+  <div id="flashLog" style="font-family:ui-monospace,Consolas,monospace;font-size:0.72rem;color:var(--muted);background:#090d16;border-radius:8px;padding:8px;max-height:110px;overflow-y:auto;white-space:pre-wrap">Put StackChan in Download Mode (hold RST next to microSD ~3s until green LED lights, then release — or tap "Reboot to Download Mode" while HID is connected), then click Flash.</div>
 </div>
 
 <script>
@@ -375,6 +384,16 @@ function updateConnUi(connected) {
   $('statusDot').className = connected ? 'dot ok' : 'dot';
   $('btnConnect').textContent = connected ? 'Disconnect' : 'Connect USB HID';
   $('btnConnect').className = connected ? 'danger' : 'primary';
+  $('btnBootMode').disabled = !connected;
+}
+
+async function enterBootloader() {
+  if (!device || !device.opened) return;
+  flashLog('Sending HID command to reboot into Download Mode...');
+  await sendOut(new Uint8Array([0xFE, 0xB0, 0x07]));
+  setTimeout(() => {
+    flashLog('StackChan should now be in Download Mode (screen off). Tap Flash!');
+  }, 400);
 }
 
 // Parse Input Report ID 2 (Telemetry)
@@ -538,6 +557,239 @@ function sendLeds(effect) {
 
 function sendSound(preset) {
   sendOut(new Uint8Array([0x07, 0, 0, 0, 0, preset]));
+}
+
+// ============================================================================
+// In-Browser Firmware Flasher (esptool-js over Web Serial OR WebUSB CDC-ACM)
+// ============================================================================
+function flashLog(msg, append = false) {
+  const el = $('flashLog');
+  el.textContent = append ? (el.textContent + msg) : msg;
+  el.scrollTop = el.scrollHeight;
+}
+
+// Minimal SerialPort-compatible WebUSB adapter for ESP32-S3 native USB CDC-ACM
+class WebUSBCdcSerialPort {
+  constructor(usbDevice) {
+    this.dev = usbDevice;
+    this.readable = null;
+    this.writable = null;
+    this.ctrlIface = -1;
+    this.dataIface = -1;
+    this.epIn = -1;
+    this.epOut = -1;
+    this._running = false;
+  }
+
+  static async requestPort() {
+    if (!('usb' in navigator)) {
+      throw new Error('WebUSB (navigator.usb) is not available in this browser.');
+    }
+    const dev = await navigator.usb.requestDevice({
+      filters: [{ vendorId: 0x303A }] // Espressif native USB (ESP32-S3)
+    });
+    return new WebUSBCdcSerialPort(dev);
+  }
+
+  getInfo() {
+    return { usbVendorId: this.dev.vendorId, usbProductId: this.dev.productId };
+  }
+
+  async open(options = {}) {
+    if (!this.dev.opened) await this.dev.open();
+    if (!this.dev.configuration) await this.dev.selectConfiguration(1);
+
+    for (const iface of this.dev.configuration.interfaces) {
+      for (const alt of iface.alternates) {
+        if (alt.interfaceClass === 0x02) {
+          this.ctrlIface = iface.interfaceNumber;
+        }
+        if (alt.interfaceClass === 0x0A) {
+          this.dataIface = iface.interfaceNumber;
+          for (const ep of alt.endpoints) {
+            if (ep.type === 'bulk' && ep.direction === 'in')  this.epIn  = ep.endpointNumber;
+            if (ep.type === 'bulk' && ep.direction === 'out') this.epOut = ep.endpointNumber;
+          }
+        }
+      }
+    }
+    if (this.dataIface < 0 || this.epIn < 0 || this.epOut < 0) {
+      throw new Error('No USB CDC-ACM data interface found. Is StackChan in Download Mode?');
+    }
+    if (this.ctrlIface >= 0) {
+      await this.dev.claimInterface(this.ctrlIface);
+    }
+    await this.dev.claimInterface(this.dataIface);
+    await this.setBaudRate(options.baudRate || 115200);
+    await this.setSignals({ dataTerminalReady: true, requestToSend: false });
+
+    this._running = true;
+    this.readable = new ReadableStream({
+      pull: async (controller) => {
+        while (this._running) {
+          try {
+            const res = await this.dev.transferIn(this.epIn, 4096);
+            if (res.status === 'ok' && res.data && res.data.byteLength > 0) {
+              controller.enqueue(new Uint8Array(res.data.buffer, res.data.byteOffset, res.data.byteLength));
+              return;
+            }
+          } catch (e) {
+            if (this._running) controller.error(e);
+            return;
+          }
+        }
+        controller.close();
+      },
+      cancel: () => { this._running = false; }
+    });
+
+    this.writable = new WritableStream({
+      write: async (chunk) => {
+        const data = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+        await this.dev.transferOut(this.epOut, data);
+      }
+    });
+  }
+
+  async setBaudRate(baudRate) {
+    if (this.ctrlIface < 0) return;
+    const lineCoding = new DataView(new ArrayBuffer(7));
+    lineCoding.setUint32(0, baudRate, true);
+    lineCoding.setUint8(4, 0); // 1 stop bit
+    lineCoding.setUint8(5, 0); // no parity
+    lineCoding.setUint8(6, 8); // 8 data bits
+    try {
+      await this.dev.controlTransferOut({
+        requestType: 'class',
+        recipient: 'interface',
+        request: 0x20, // SET_LINE_CODING
+        value: 0,
+        index: this.ctrlIface
+      }, lineCoding.buffer);
+    } catch (_) {}
+  }
+
+  async setSignals(signals = {}) {
+    if (this.ctrlIface < 0) return;
+    const dtr = signals.dataTerminalReady ? 1 : 0;
+    const rts = signals.requestToSend ? 2 : 0;
+    try {
+      await this.dev.controlTransferOut({
+        requestType: 'class',
+        recipient: 'interface',
+        request: 0x22, // SET_CONTROL_LINE_STATE
+        value: dtr | rts,
+        index: this.ctrlIface
+      });
+    } catch (_) {}
+  }
+
+  async close() {
+    this._running = false;
+    try {
+      if (this.dataIface >= 0) await this.dev.releaseInterface(this.dataIface);
+      if (this.ctrlIface >= 0) await this.dev.releaseInterface(this.ctrlIface);
+    } catch (_) {}
+    try { await this.dev.close(); } catch (_) {}
+    this.readable = null;
+    this.writable = null;
+  }
+}
+
+async function flashFirmware(mode) {
+  const btnS = $('btnFlashSerial');
+  const btnU = $('btnFlashUsb');
+  btnS.disabled = true;
+  btnU.disabled = true;
+  $('flashBar').style.width = '0%';
+  $('flashStatus').textContent = 'Starting...';
+
+  let transport = null;
+  try {
+    // 1. Acquire port first while still inside user gesture
+    let port;
+    if (mode === 'webusb') {
+      flashLog('Requesting ESP32-S3 USB device via WebUSB...\n');
+      port = await WebUSBCdcSerialPort.requestPort();
+    } else {
+      if (!('serial' in navigator)) {
+        throw new Error('Web Serial (navigator.serial) is not supported here. Try "Flash via WebUSB (Android)".');
+      }
+      flashLog('Requesting serial port via Web Serial...\n');
+      port = await navigator.serial.requestPort();
+    }
+
+    // 2. Load firmware binary (local file override or hosted demo .bin)
+    const fileInput = $('customBin');
+    let fwBytes;
+    if (fileInput.files && fileInput.files.length > 0) {
+      const f = fileInput.files[0];
+      flashLog(`Loading local file: ${f.name} (${f.size} bytes)...\n`, true);
+      fwBytes = new Uint8Array(await f.arrayBuffer());
+    } else {
+      flashLog('Fetching latest stackchan-webhid-pet-demo.bin...\n', true);
+      const resp = await fetch('./stackchan-webhid-pet-demo.bin?t=' + Date.now(), { cache: 'no-store' });
+      if (!resp.ok) throw new Error(`Failed to fetch firmware (${resp.status})`);
+      fwBytes = new Uint8Array(await resp.arrayBuffer());
+      flashLog(`Loaded ${fwBytes.length} bytes.\n`, true);
+    }
+
+    // 3. Load esptool-js module
+    flashLog('Loading esptool-js...\n', true);
+    const { ESPLoader, Transport } = await import('https://unpkg.com/esptool-js@0.8.0/bundle.js');
+
+    const term = {
+      clean() {},
+      writeLine(data) { flashLog(data + '\n', true); },
+      write(data) { flashLog(data, true); }
+    };
+
+    transport = new Transport(port, false);
+    const baud = (mode === 'webusb') ? 115200 : 460800;
+    const loader = new ESPLoader({
+      transport,
+      baudrate: baud,
+      romBaudrate: 115200,
+      terminal: term
+    });
+
+    $('flashStatus').textContent = 'Connecting...';
+    await loader.main(mode === 'webusb' ? 'no_reset' : 'default_reset');
+
+    $('flashStatus').textContent = 'Flashing 0%';
+    await loader.writeFlash({
+      fileArray: [{ data: fwBytes, address: 0x0 }],
+      flashMode: 'keep',
+      flashFreq: 'keep',
+      flashSize: 'keep',
+      eraseAll: false,
+      compress: true,
+      reportProgress: (_idx, written, total) => {
+        const pct = Math.min(100, Math.round((written / total) * 100));
+        $('flashBar').style.width = pct + '%';
+        $('flashStatus').textContent = `Flashing ${pct}%`;
+      }
+    });
+
+    $('flashBar').style.width = '100%';
+    $('flashStatus').textContent = 'Done!';
+    flashLog('\nFlash complete! Resetting StackChan...\n', true);
+    try {
+      await loader.after('hard_reset');
+    } catch (_) {
+      // Expected on native USB-S3 when the chip resets and drops the CDC port
+    }
+    flashLog('All done! If it did not auto-reboot, short-press RST, then tap "Connect USB HID".\n', true);
+  } catch (e) {
+    $('flashStatus').textContent = 'Error';
+    flashLog('\nError: ' + (e?.message || e) + '\n', true);
+  } finally {
+    if (transport) {
+      try { await transport.disconnect(); } catch (_) {}
+    }
+    btnS.disabled = false;
+    btnU.disabled = false;
+  }
 }
 </script>
 </body>

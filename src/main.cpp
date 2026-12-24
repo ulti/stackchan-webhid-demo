@@ -2,6 +2,7 @@
 #include <M5StackChan.h>
 #include <USB.h>
 #include <USBHID.h>
+#include <esp32-hal-tinyusb.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <cmath>
@@ -405,6 +406,16 @@ static void handleHidPacket(const OutPacket& pkt) {
         }
         case CMD_PLAY_ANIM: {
             startAnimation(d[1]);
+            break;
+        }
+        case CMD_ENTER_BOOT: {
+            if (d[1] == 0xB0 && d[2] == 0x07) {
+                setSpeech("Download Mode...", 0);
+                sFace.nowMs = millis();
+                sAvatar.draw(sFace);
+                delay(150);
+                usb_persist_restart(RESTART_BOOTLOADER);
+            }
             break;
         }
         default:
