@@ -229,6 +229,8 @@ static bool sPetMode = true;
 static bool sTorqueOn = true;
 static uint8_t sLedEffect = LED_BREATHE;
 static uint8_t sLedR = 40, sLedG = 140, sLedB = 255;
+static uint8_t sBeepVolPct = 45; // Half default beep volume (0..100%)
+static uint8_t sBeatStep = 0;
 static uint8_t sSeq = 0;
 
 static uint32_t sLastInteractionMs = 0;
@@ -516,6 +518,60 @@ static void handleHidPacket(const OutPacket& pkt) {
             startAnimation(d[1]);
             break;
         }
+        case CMD_SET_BEEP_VOL: {
+            sBeepVolPct = constrain(d[1], 0, 100);
+            M5.Speaker.setChannelVolume(1, static_cast<uint8_t>((sBeepVolPct * 255) / 100));
+            break;
+        }
+        case CMD_BEAT_PULSE: {
+            bool isDownbeat = (d[1] != 0);
+            uint8_t strength = constrain(d[2], 20, 100);
+            uint8_t style = d[3];
+            int16_t amp = static_cast<int16_t>((strength * 220) / 100);
+            int16_t swayDir = (sBeatStep & 1) ? 1 : -1;
+            sBeatStep++;
+
+            // Snappy 2-step beat dip + rebound
+            sAnimIdx = 0;
+            sNextAnimMs = now;
+            if (style == 0) {
+                // Head Bob
+                int16_t dip = isDownbeat ? (110) : (165);
+                int16_t up  = isDownbeat ? (340 + amp / 3) : (290);
+                sAnimBuf[0] = {0, dip, 850, 130};
+                sAnimBuf[1] = {0, up,  720, 160};
+                sAnimCount = 2;
+            } else if (style == 1) {
+                // Sway Dance
+                int16_t yaw = swayDir * (isDownbeat ? (260 + amp / 2) : (180 + amp / 3));
+                int16_t dip = isDownbeat ? 120 : 180;
+                int16_t up  = isDownbeat ? 360 : 290;
+                sAnimBuf[0] = {yaw, dip, 820, 140};
+                sAnimBuf[1] = {static_cast<int16_t>(yaw / 2), up, 680, 160};
+                sAnimCount = 2;
+            } else {
+                // Party Mode (bigger alternating twists + nods)
+                int16_t yaw = swayDir * (isDownbeat ? 420 : 280);
+                int16_t dip = isDownbeat ? 95 : 170;
+                int16_t up  = isDownbeat ? 420 : 310;
+                sAnimBuf[0] = {yaw, dip, 920, 135};
+                sAnimBuf[1] = {static_cast<int16_t>(-yaw / 3), up, 780, 160};
+                sAnimCount = 2;
+            }
+
+            // Beat-synced LED flash & vibing eyes
+            if (isDownbeat) {
+                sLedR = 255; sLedG = 50; sLedB = 180; sLedEffect = LED_SOLID;
+                M5StackChan.showRgbColor(255, 50, 180);
+                setTemporaryMood(EXPR_HAPPY, 900);
+            } else {
+                uint8_t r, g, b;
+                hsvToRgb(static_cast<uint8_t>((sBeatStep * 37) & 0xFF), 230, 140, r, g, b);
+                sLedR = r; sLedG = g; sLedB = b; sLedEffect = LED_SOLID;
+                M5StackChan.showRgbColor(r, g, b);
+            }
+            break;
+        }
         case CMD_ENTER_BOOT: {
             if (d[1] == 0xB0 && d[2] == 0x07) {
                 setSpeech("Download Mode...", 0);
@@ -800,6 +856,8 @@ void setup() {
     M5.Speaker.config(spkCfg);
     M5.Speaker.begin();
     M5.Speaker.setVolume(210);
+    M5.Speaker.setChannelVolume(0, 255); // USB Speaker audio at full channel gain
+    M5.Speaker.setChannelVolume(1, static_cast<uint8_t>((sBeepVolPct * 255) / 100)); // Beeps/chimes at ~45%
     ltr553::begin();
 
     // Configure USB Device Identity & start composite TinyUSB (HID 0x03 + WebUSB Vendor 0xFF + UAC1 Speaker)
@@ -825,7 +883,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan Audio v0.2.0", 3000);
+    setSpeech("StackChan Audio v0.2.1", 3000);
 }
 
 void loop() {

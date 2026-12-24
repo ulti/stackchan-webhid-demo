@@ -176,7 +176,7 @@
 <body>
 
 <header>
-  <h1><span class="dot" id="statusDot"></span> StackChan USB <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.2.0</span></h1>
+  <h1><span class="dot" id="statusDot"></span> StackChan USB <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.2.1</span></h1>
   <div class="row">
     <button id="btnConnectUsb" class="primary">Connect WebUSB</button>
     <button id="btnConnect">Connect WebHID</button>
@@ -246,10 +246,49 @@
     <button onclick="sendSound(3)">❗ Chirp</button>
     <button onclick="sendSound(4)">💤 Sigh</button>
   </div>
+  <div style="margin-bottom:10px">
+    <label style="font-size:0.78rem;color:var(--muted)">Beep / Chime Volume: <span id="beepVolVal">45%</span></label>
+    <input type="range" id="beepVolSlider" min="0" max="100" value="45" />
+  </div>
   <div class="row">
     <button class="primary" onclick="playBrowserMelody()">🔊 Test USB Speaker (Browser Audio)</button>
     <button onclick="speakBrowserTts()">🗣 Test TTS via USB Speaker</button>
   </div>
+</div>
+
+<!-- Beat This! AI Dance Studio -->
+<div class="card">
+  <h2>
+    <span>🎵 Beat This! AI Dance (ONNX)</span>
+    <span id="beatBpm">BPM: —</span>
+  </h2>
+  <div class="row" style="margin-bottom:8px;justify-content:space-between">
+    <div class="row" id="beatDots">
+      <span class="dot" id="bd0" style="width:14px;height:14px"></span>
+      <span class="dot" id="bd1" style="width:14px;height:14px"></span>
+      <span class="dot" id="bd2" style="width:14px;height:14px"></span>
+      <span class="dot" id="bd3" style="width:14px;height:14px"></span>
+      <span id="beatModelStatus" style="font-size:0.78rem;color:var(--muted)">Model not loaded</span>
+    </div>
+    <select id="danceStyle" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:5px 8px;font-size:0.82rem">
+      <option value="1" selected>Sway Dance</option>
+      <option value="0">Head Bob</option>
+      <option value="2">Party Mode</option>
+    </select>
+  </div>
+  <div class="row" style="margin-bottom:8px">
+    <button id="btnMicDance" class="primary" onclick="toggleMicDance()">🎤 Start Live Mic Dance</button>
+    <label style="display:inline-block">
+      <input type="file" id="songFile" accept="audio/*" style="display:none" onchange="onSongSelected(this)" />
+      <button type="button" class="primary" onclick="document.getElementById('songFile').click()">🎧 Analyze &amp; Dance to Song</button>
+    </label>
+  </div>
+  <audio id="songPlayer" controls style="width:100%;display:none;margin-bottom:8px;height:36px"></audio>
+  <div style="margin-bottom:6px">
+    <label style="font-size:0.76rem;color:var(--muted)">Servo Anticipation: <span id="anticVal">70 ms</span></label>
+    <input type="range" id="anticSlider" min="0" max="180" value="70" />
+  </div>
+  <div id="beatLog" style="font-family:ui-monospace,Consolas,monospace;font-size:0.72rem;color:var(--muted);background:#090d16;border-radius:8px;padding:8px;max-height:76px;overflow-y:auto">Runs Beat This! (small0 ONNX, ~15 MB) locally in Chrome via WebGPU/WASM and sends beat + downbeat triggers over WebUSB.</div>
 </div>
 
 <!-- Live Sensor Telemetry -->
@@ -282,7 +321,7 @@
 
 <!-- Firmware Flasher & Download -->
 <div class="card">
-  <h2><span>Firmware Flasher (v0.2.0 · ESP32-S3 · 0x0)</span><span id="flashStatus">Ready</span></h2>
+  <h2><span>Firmware Flasher (v0.2.1 · ESP32-S3 · 0x0)</span><span id="flashStatus">Ready</span></h2>
   <div class="row" style="margin-bottom:8px">
     <button id="btnBootMode" onclick="enterBootloader()" disabled title="Reboot StackChan into Download Mode over USB">Reboot to Download Mode</button>
   </div>
@@ -704,6 +743,414 @@ function sendLeds(effect) {
 
 function sendSound(preset) {
   sendOut(new Uint8Array([0x07, 0, 0, 0, 0, preset]));
+}
+
+$('beepVolSlider').addEventListener('input', e => {
+  const pct = parseInt(e.target.value, 10);
+  $('beepVolVal').textContent = pct + '%';
+  sendOut(new Uint8Array([0x0C, pct]));
+});
+
+$('anticSlider').addEventListener('input', e => {
+  $('anticVal').textContent = e.target.value + ' ms';
+});
+
+// ============================================================================
+// Beat This! AI Dance Engine (onnxruntime-web + nilsbc/beat-this-onnx)
+// ============================================================================
+const BT_SR = 22050;
+const BT_FPS = 50;
+const BT_MEL_URL   = 'https://huggingface.co/nilsbc/beat-this-onnx/resolve/main/logmel.onnx';
+const BT_MODEL_URL = 'https://huggingface.co/nilsbc/beat-this-onnx/resolve/main/beat_this_small0.onnx';
+
+let ortLoaded = false;
+let melSession = null;
+let btSession = null;
+let btLoadingPromise = null;
+
+function beatLog(msg) {
+  $('beatLog').textContent = msg;
+}
+
+function flashBeatDot(idx, isDownbeat) {
+  for (let i = 0; i < 4; i++) {
+    const el = $('bd' + i);
+    if (i === idx) {
+      el.style.background = isDownbeat ? 'var(--pink)' : 'var(--accent)';
+      el.style.boxShadow = isDownbeat ? '0 0 12px var(--pink)' : '0 0 10px var(--accent)';
+    } else {
+      el.style.background = '#2a354d';
+      el.style.boxShadow = 'none';
+    }
+  }
+}
+
+function triggerRobotBeat(isDownbeat, strength = 85) {
+  const style = parseInt($('danceStyle').value, 10) || 1;
+  sendOut(new Uint8Array([0x0D, isDownbeat ? 1 : 0, strength, style]));
+}
+
+async function ensureBeatThisLoaded() {
+  if (melSession && btSession) return;
+  if (btLoadingPromise) return btLoadingPromise;
+  btLoadingPromise = (async () => {
+    try {
+      if (!ortLoaded) {
+        $('beatModelStatus').textContent = 'Loading ORT...';
+        beatLog('Loading onnxruntime-web...');
+        await new Promise((resolve, reject) => {
+          const s = document.createElement('script');
+          s.src = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.21.0/dist/ort.webgpu.min.js';
+          s.onload = resolve;
+          s.onerror = () => reject(new Error('Failed to load onnxruntime-web'));
+          document.head.appendChild(s);
+        });
+        ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.21.0/dist/';
+        ortLoaded = true;
+      }
+
+      const providers = ('gpu' in navigator) ? ['webgpu', 'wasm'] : ['wasm'];
+      $('beatModelStatus').textContent = 'Downloading models (~15 MB)...';
+      beatLog('Fetching logmel.onnx (4.4 MB) & beat_this_small0.onnx (10.5 MB) from Hugging Face...');
+
+      const [melBuf, btBuf] = await Promise.all([
+        fetch(BT_MEL_URL).then(r => { if (!r.ok) throw new Error('logmel fetch ' + r.status); return r.arrayBuffer(); }),
+        fetch(BT_MODEL_URL).then(r => { if (!r.ok) throw new Error('beat_this fetch ' + r.status); return r.arrayBuffer(); }),
+      ]);
+
+      $('beatModelStatus').textContent = 'Initializing...';
+      // logmel uses STFT ops best run on WASM; beat_this transformer uses WebGPU if available
+      melSession = await ort.InferenceSession.create(melBuf, { executionProviders: ['wasm'] });
+      let usedEp = 'wasm';
+      try {
+        btSession = await ort.InferenceSession.create(btBuf, { executionProviders: providers });
+        usedEp = providers[0];
+      } catch (_) {
+        btSession = await ort.InferenceSession.create(btBuf, { executionProviders: ['wasm'] });
+        usedEp = 'wasm';
+      }
+      $('beatModelStatus').textContent = `Ready (${usedEp.toUpperCase()})`;
+      beatLog(`Beat This! ready on ${usedEp.toUpperCase()}. Pick a song or start Live Mic Dance!`);
+    } catch (e) {
+      btLoadingPromise = null;
+      $('beatModelStatus').textContent = 'Load failed';
+      beatLog('Model load error: ' + e.message);
+      throw e;
+    }
+  })();
+  return btLoadingPromise;
+}
+
+// Minimal Beat This! peak-picking postprocessor (operates on 50 fps logits)
+function pickBeatPeaks(beatLogits, downbeatLogits, startFrame = 0, endFrame = beatLogits.length, thresh = 0.0) {
+  const beats = [];
+  const win = 3; // 7-frame local maximum (~140 ms min spacing)
+  for (let i = Math.max(startFrame, win); i < Math.min(endFrame, beatLogits.length - win); i++) {
+    const v = beatLogits[i];
+    if (v <= thresh) continue;
+    let isMax = true;
+    for (let k = -win; k <= win; k++) {
+      if (k !== 0 && beatLogits[i + k] > v) { isMax = false; break; }
+    }
+    if (!isMax) continue;
+    // Check if downbeat peaks within ±2 frames
+    let dbMax = -99;
+    for (let k = -2; k <= 2; k++) {
+      if (i + k >= 0 && i + k < downbeatLogits.length && downbeatLogits[i + k] > dbMax) {
+        dbMax = downbeatLogits[i + k];
+      }
+    }
+    const isDownbeat = dbMax > 0.0;
+    beats.push({ time: i / BT_FPS, isDownbeat, score: v });
+  }
+  return beats;
+}
+
+async function runBeatThisOnMono22k(samples) {
+  const audioTensor = new ort.Tensor('float32', samples, [1, samples.length]);
+  const melOut = await melSession.run({ audio: audioTensor });
+  const mel = melOut.mel; // shape [frames, 128]
+  const frames = mel.dims[0];
+  const mel3d = new ort.Tensor('float32', mel.data, [1, frames, 128]);
+  const btOut = await btSession.run({ mel: mel3d });
+  return {
+    beat: btOut.beat_logits.data,
+    downbeat: btOut.downbeat_logits.data,
+    frames
+  };
+}
+
+// --- Mode 1: Analyze & Dance to Audio File (plays via StackChan USB Speaker!) ---
+let songBeats = [];
+let songBeatIdx = 0;
+let songRaf = 0;
+let songDotStep = 0;
+
+async function onSongSelected(input) {
+  const file = input.files?.[0];
+  if (!file) return;
+  stopMicDance();
+  try {
+    await ensureBeatThisLoaded();
+    beatLog(`Decoding "${file.name}"...`);
+    const arrayBuf = await file.arrayBuffer();
+
+    // Decode & resample to 22050 Hz mono via OfflineAudioContext
+    const tmpCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const decoded = await tmpCtx.decodeAudioData(arrayBuf.slice(0));
+    await tmpCtx.close();
+
+    const targetLen = Math.ceil(decoded.duration * BT_SR);
+    const offCtx = new OfflineAudioContext(1, targetLen, BT_SR);
+    const src = offCtx.createBufferSource();
+    src.buffer = decoded;
+    src.connect(offCtx.destination);
+    src.start(0);
+    const rendered = await offCtx.startRendering();
+    const mono = rendered.getChannelData(0);
+
+    // Run Beat This! in 28-second chunks (1400 frames <= 1500 max) with 2s overlap
+    const chunkSec = 28;
+    const stepSec = 26;
+    const allBeats = [];
+    const totalChunks = Math.max(1, Math.ceil(decoded.duration / stepSec));
+
+    for (let c = 0; c < totalChunks; c++) {
+      const startSec = c * stepSec;
+      if (startSec >= decoded.duration) break;
+      const startSamp = Math.floor(startSec * BT_SR);
+      const endSamp = Math.min(mono.length, Math.floor((startSec + chunkSec) * BT_SR));
+      if (endSamp - startSamp < BT_SR) break;
+
+      beatLog(`Analyzing chunk ${c + 1}/${totalChunks} with Beat This!...`);
+      const slice = mono.slice(startSamp, endSamp);
+      const { beat, downbeat, frames } = await runBeatThisOnMono22k(slice);
+      const validStart = (c === 0) ? 0 : Math.floor(1.0 * BT_FPS);
+      const validEnd   = (endSamp >= mono.length) ? frames : Math.floor((stepSec + 1.0) * BT_FPS);
+      const chunkBeats = pickBeatPeaks(beat, downbeat, validStart, validEnd, 0.0);
+      for (const b of chunkBeats) {
+        const t = startSec + b.time;
+        if (!allBeats.length || t - allBeats[allBeats.length - 1].time > 0.16) {
+          allBeats.push({ time: t, isDownbeat: b.isDownbeat, score: b.score });
+        }
+      }
+    }
+
+    songBeats = allBeats;
+    songBeatIdx = 0;
+
+    // Estimate average BPM
+    if (songBeats.length >= 2) {
+      const diffs = [];
+      for (let i = 1; i < songBeats.length; i++) {
+        const dt = songBeats[i].time - songBeats[i - 1].time;
+        if (dt > 0.25 && dt < 1.2) diffs.push(dt);
+      }
+      diffs.sort((a, b) => a - b);
+      const med = diffs[Math.floor(diffs.length / 2)] || 0.5;
+      $('beatBpm').textContent = `BPM: ${Math.round(60 / med)}`;
+    }
+
+    const player = $('songPlayer');
+    player.src = URL.createObjectURL(file);
+    player.style.display = 'block';
+    beatLog(`Ready! Found ${songBeats.length} beats (${songBeats.filter(b => b.isDownbeat).length} downbeats). Press Play!`);
+
+    player.onseeked = () => {
+      const nowT = player.currentTime;
+      songBeatIdx = songBeats.findIndex(b => b.time >= nowT);
+      if (songBeatIdx < 0) songBeatIdx = songBeats.length;
+    };
+    player.onplay = () => {
+      const nowT = player.currentTime;
+      songBeatIdx = songBeats.findIndex(b => b.time >= nowT);
+      if (songBeatIdx < 0) songBeatIdx = songBeats.length;
+      if (songRaf) cancelAnimationFrame(songRaf);
+      const tick = () => {
+        if (player.paused || player.ended) return;
+        const anticSec = (parseInt($('anticSlider').value, 10) || 70) / 1000;
+        const t = player.currentTime + anticSec;
+        while (songBeatIdx < songBeats.length && songBeats[songBeatIdx].time <= t) {
+          const b = songBeats[songBeatIdx++];
+          songDotStep = b.isDownbeat ? 0 : ((songDotStep + 1) & 3);
+          flashBeatDot(songDotStep, b.isDownbeat);
+          triggerRobotBeat(b.isDownbeat, b.isDownbeat ? 95 : 78);
+        }
+        songRaf = requestAnimationFrame(tick);
+      };
+      songRaf = requestAnimationFrame(tick);
+    };
+    player.play().catch(() => {});
+  } catch (e) {
+    beatLog('Song analysis failed: ' + e.message);
+  }
+}
+
+// --- Mode 2: Live Mic Rolling-Window Beat This! + Phase-Locked Beat Clock ---
+let micRunning = false;
+let micStream = null;
+let micCtx = null;
+let micProc = null;
+let micTimer = null;
+let micClockRaf = 0;
+let micRing = new Float32Array(BT_SR * 5); // 5-second rolling window @ 22050 Hz
+let micRingPos = 0;
+let micRingFilled = 0;
+let micBusy = false;
+
+let lockedPeriodMs = 0;
+let nextBeatPerfMs = 0;
+let lastLockPerfMs = 0;
+let micBeatCounter = 0;
+let nextIsDownbeat = false;
+let beatsPerBar = 4;
+
+async function toggleMicDance() {
+  if (micRunning) {
+    stopMicDance();
+    return;
+  }
+  try {
+    await ensureBeatThisLoaded();
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+    });
+    micCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const nativeSr = micCtx.sampleRate;
+    const src = micCtx.createMediaStreamSource(micStream);
+    micProc = micCtx.createScriptProcessor(4096, 1, 1);
+
+    micRing.fill(0);
+    micRingPos = 0;
+    micRingFilled = 0;
+    lockedPeriodMs = 0;
+    nextBeatPerfMs = 0;
+
+    // Linear-resample live mic chunks to 22050 Hz into 5s ring buffer
+    const ratio = nativeSr / BT_SR;
+    micProc.onaudioprocess = (e) => {
+      e.outputBuffer.getChannelData(0).fill(0);
+      const inp = e.inputBuffer.getChannelData(0);
+      const outLen = Math.floor(inp.length / ratio);
+      for (let i = 0; i < outLen; i++) {
+        const pos = i * ratio;
+        const idx = Math.floor(pos);
+        const frac = pos - idx;
+        const s0 = inp[idx] || 0;
+        const s1 = inp[Math.min(idx + 1, inp.length - 1)] || 0;
+        micRing[micRingPos] = s0 + (s1 - s0) * frac;
+        micRingPos = (micRingPos + 1) % micRing.length;
+        if (micRingFilled < micRing.length) micRingFilled++;
+      }
+    };
+    src.connect(micProc);
+    micProc.connect(micCtx.destination);
+
+    micRunning = true;
+    $('btnMicDance').textContent = '⏹ Stop Live Mic Dance';
+    $('btnMicDance').className = 'danger';
+    beatLog('Listening to mic... play music nearby (takes ~2s to lock BPM).');
+
+    // Run Beat This! every 350 ms on the rolling 5-second buffer
+    micTimer = setInterval(async () => {
+      if (!micRunning || micBusy || micRingFilled < BT_SR * 2.5) return;
+      micBusy = true;
+      try {
+        const captureTimeMs = performance.now();
+        const winLen = Math.min(micRingFilled, micRing.length);
+        const linear = new Float32Array(winLen);
+        const start = (micRingPos - winLen + micRing.length) % micRing.length;
+        const firstPart = Math.min(winLen, micRing.length - start);
+        linear.set(micRing.subarray(start, start + firstPart), 0);
+        if (firstPart < winLen) {
+          linear.set(micRing.subarray(0, winLen - firstPart), firstPart);
+        }
+
+        // Skip silence
+        let peak = 0;
+        for (let i = linear.length - BT_SR; i < linear.length; i += 8) {
+          const a = Math.abs(linear[i]);
+          if (a > peak) peak = a;
+        }
+        if (peak < 0.015) {
+          lockedPeriodMs = 0;
+          $('beatBpm').textContent = 'BPM: — (quiet)';
+          micBusy = false;
+          return;
+        }
+
+        const { beat, downbeat, frames } = await runBeatThisOnMono22k(linear);
+        const peaks = pickBeatPeaks(beat, downbeat, 8, frames - 6, -0.3);
+        if (peaks.length >= 3) {
+          const winDurSec = winLen / BT_SR;
+          // Median inter-beat interval
+          const ibis = [];
+          for (let i = 1; i < peaks.length; i++) {
+            const dt = (peaks[i].time - peaks[i - 1].time) * 1000;
+            if (dt >= 300 && dt <= 1100) ibis.push(dt);
+          }
+          if (ibis.length >= 2) {
+            ibis.sort((a, b) => a - b);
+            const medMs = ibis[Math.floor(ibis.length / 2)];
+            lockedPeriodMs = lockedPeriodMs ? (lockedPeriodMs * 0.65 + medMs * 0.35) : medMs;
+            const lastPeak = peaks[peaks.length - 1];
+            const lastPeakPerfMs = captureTimeMs - (winDurSec - lastPeak.time) * 1000;
+            const anticMs = parseInt($('anticSlider').value, 10) || 70;
+            let nextT = lastPeakPerfMs;
+            let stepCount = 0;
+            const nowP = performance.now();
+            while (nextT - anticMs <= nowP + 20) {
+              nextT += lockedPeriodMs;
+              stepCount++;
+            }
+            nextBeatPerfMs = nextT;
+            lastLockPerfMs = nowP;
+            if (lastPeak.isDownbeat) {
+              micBeatCounter = stepCount % beatsPerBar;
+            }
+            $('beatBpm').textContent = `BPM: ${Math.round(60000 / lockedPeriodMs)}`;
+            beatLog(`Beat This! locked @ ${Math.round(60000 / lockedPeriodMs)} BPM (${peaks.length} beats in 5s window)`);
+          }
+        }
+      } catch (err) {
+        beatLog('Mic inference err: ' + err.message);
+      } finally {
+        micBusy = false;
+      }
+    }, 350);
+
+    // 60 Hz phase-locked beat firing loop
+    const clockTick = () => {
+      if (!micRunning) return;
+      const nowP = performance.now();
+      const anticMs = parseInt($('anticSlider').value, 10) || 70;
+      if (lockedPeriodMs > 0 && nowP - lastLockPerfMs < 3500 && nextBeatPerfMs > 0) {
+        if (nowP >= nextBeatPerfMs - anticMs) {
+          const isDb = (micBeatCounter % beatsPerBar) === 0;
+          flashBeatDot(micBeatCounter % 4, isDb);
+          triggerRobotBeat(isDb, isDb ? 95 : 78);
+          micBeatCounter = (micBeatCounter + 1) % beatsPerBar;
+          nextBeatPerfMs += lockedPeriodMs;
+        }
+      }
+      micClockRaf = requestAnimationFrame(clockTick);
+    };
+    micClockRaf = requestAnimationFrame(clockTick);
+  } catch (e) {
+    stopMicDance();
+    beatLog('Mic dance error: ' + e.message);
+  }
+}
+
+function stopMicDance() {
+  micRunning = false;
+  if (micTimer) { clearInterval(micTimer); micTimer = null; }
+  if (micClockRaf) { cancelAnimationFrame(micClockRaf); micClockRaf = 0; }
+  if (micProc) { try { micProc.disconnect(); } catch (_) {} micProc = null; }
+  if (micCtx) { try { micCtx.close(); } catch (_) {} micCtx = null; }
+  if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
+  $('btnMicDance').textContent = '🎤 Start Live Mic Dance';
+  $('btnMicDance').className = 'primary';
 }
 
 function playBrowserMelody() {
