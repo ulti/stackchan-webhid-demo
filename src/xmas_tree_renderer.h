@@ -3,16 +3,18 @@
 #include <cmath>
 #include <cstdint>
 
-// 55-60 Hz Snowglobe Christmas Eve Tree Renderer:
+// Full-screen 320x240 Snowglobe Christmas Eve Tree Renderer:
+// - Seamless edge-to-edge snowfall across all 320x240 pixels (54 calm flakes -> 170 in a flurry!)
 // - ITU-R BS.1770 LUFS-reactive twinkling fairy lights + automatic Beat-Chase (R -> G -> Y -> B)
-// - Full snowglobe physics: sudden acceleration after stillness triggers a swirling flurry burst
-//   (22 -> 96 flakes), and turning/tilting StackChan's head moves the snow with true 2D momentum!
+// - Full snowglobe physics: sudden acceleration after stillness triggers a swirling flurry burst,
+//   and turning/tilting StackChan's head moves all snow with true 2D parallax momentum!
 class XmasTreeRenderer {
 public:
-    static constexpr int kTreeX = 60, kTreeY = 24, kTreeW = 200, kTreeH = 214;
-    static constexpr int kNumLights    = 28;
-    static constexpr int kBaseSnow     = 22;
-    static constexpr int kMaxSnow      = 96;
+    static constexpr int kW = 320, kH = 240;
+    static constexpr int kOx = 60, kOy = 24; // Tree center offset inside 320x240 canvas (cx=160)
+    static constexpr int kNumLights = 28;
+    static constexpr int kBaseSnow  = 54;
+    static constexpr int kMaxSnow   = 170;
 
     // Classic 4-color Christmas light palette: Red -> Green -> Yellow -> Blue
     struct Rgb { uint8_t r, g, b; };
@@ -25,15 +27,10 @@ public:
 
     void begin(LGFX_Device& display) {
         _display = &display;
-        _treeSpr.setPsram(true);
-        _treeSpr.setColorDepth(16);
-        _treeSpr.createSprite(kTreeW, kTreeH);
+        _spr.setPsram(true);
+        _spr.setColorDepth(16);
+        _spr.createSprite(kW, kH);
 
-        _fpsSpr.setPsram(true);
-        _fpsSpr.setColorDepth(16);
-        _fpsSpr.createSprite(56, 14);
-
-        // Initialize snow particle pool
         _rng = 0xC0DE2026u;
         for (int i = 0; i < kMaxSnow; ++i) {
             initFlake(i, i < kBaseSnow, true);
@@ -41,24 +38,6 @@ public:
     }
 
     void enterXmasMode() {
-        if (!_display) return;
-        uint16_t sky = _display->color565(6, 11, 26);
-        _display->fillScreen(sky);
-        // Full-width snowy ground hill matching the centered tree sprite seamlessly
-        _display->fillEllipse(160, 236, 185, 24, _display->color565(205, 222, 245));
-        _display->fillEllipse(160, 240, 180, 20, _display->color565(232, 242, 255));
-        // Subtle distant stars across the open winter night sky
-        uint16_t dimStar  = _display->color565(95, 120, 175);
-        uint16_t paleStar = _display->color565(170, 195, 240);
-        static const int16_t kStars[][3] = {
-            {14, 28, 1}, {44, 52, 0}, {26, 86, 0}, {48, 124, 1}, {18, 152, 0}, {38, 178, 0},
-            {276, 38, 1}, {302, 64, 0}, {284, 98, 0}, {306, 134, 1}, {274, 162, 0}, {296, 184, 0},
-        };
-        for (const auto& st : kStars) {
-            if (st[2]) _display->fillCircle(st[0], st[1], 1, paleStar);
-            else       _display->drawPixel(st[0], st[1], dimStar);
-        }
-        _lastHudMs = 0;
         _imuPrimed = false;
     }
 
@@ -99,7 +78,7 @@ public:
             _beatChaseActive = false;
         }
 
-        uint32_t dtMs = (_lastFrameMs == 0) ? 16 : (nowMs - _lastFrameMs);
+        uint32_t dtMs = (_lastFrameMs == 0) ? 30 : (nowMs - _lastFrameMs);
         if (dtMs > 80) dtMs = 80;
         _lastFrameMs = nowMs;
         float dtSec = dtMs * 0.001f;
@@ -108,28 +87,18 @@ public:
         _twinklePhase += dtSec * (1.4f + lufsEnergy * 10.1f);
         if (_twinklePhase > 6283.18f) _twinklePhase -= 6283.18f;
 
-        _beatFlash *= 0.88f;
-        _starPulse *= 0.90f;
+        _beatFlash *= 0.84f;
+        _starPulse *= 0.86f;
 
         updateSnowPhysics(ax, ay, az, gx, gy, lufsEnergy, dtSec, nowMs);
-        renderTreeSprite(lufsEnergy, nowMs);
+        renderFullScene(lufsEnergy, fps, nowMs);
 
-        _display->startWrite();
-        _treeSpr.pushSprite(_display, kTreeX, kTreeY);
-
-        // Minimal top-right FPS readout only (4 Hz)
-        if (nowMs - _lastHudMs >= 250) {
-            _lastHudMs = nowMs;
-            renderFpsOnly(fps);
-            _fpsSpr.pushSprite(_display, 262, 6);
-        }
-        _display->endWrite();
+        _spr.pushSprite(_display, 0, 0);
     }
 
 private:
     LGFX_Device* _display = nullptr;
-    LGFX_Sprite _treeSpr;
-    LGFX_Sprite _fpsSpr;
+    LGFX_Sprite _spr;
 
     struct SnowFlake {
         float x, y;
@@ -147,10 +116,10 @@ private:
     // Motion / snowglobe state
     bool  _imuPrimed = false;
     float _gravX = 0.0f, _gravY = 1.0f, _gravZ = 0.0f;
-    float _stillness = 1.0f;     // Builds up while robot is still (0..1)
-    float _blizzard  = 0.0f;     // Burst intensity after sudden accel (0..1), decays smoothly
-    float _windX     = 0.0f;     // Smoothed momentum velocity (px/s) from head pan/accel
-    float _windY     = 0.0f;     // Smoothed momentum velocity (px/s) from head tilt/accel
+    float _stillness = 1.0f;
+    float _blizzard  = 0.0f;
+    float _windX     = 0.0f;
+    float _windY     = 0.0f;
     float _prevGx    = 0.0f;
     float _prevGy    = 0.0f;
 
@@ -159,12 +128,12 @@ private:
     float _starPulse = 0.0f;
     float _starGlow = 0.0f;
     uint32_t _lastFrameMs = 0;
-    uint32_t _lastHudMs = 0;
     uint32_t _lastBeatMs = 0;
     uint8_t  _activeColor = 0;
     bool     _beatChaseActive = false;
 
     struct Bulb { int16_t x, y; uint8_t colorIdx; uint8_t phaseOff; };
+    // Local coordinates relative to (kOx, kOy) -> tree centered at x=160
     static constexpr Bulb kBulbs[kNumLights] = {
         // Tier 1 (top)
         { 93,  54, 0,  1}, {107,  58, 1,  9}, { 86,  67, 2, 17}, {100,  69, 3, 25}, {114,  68, 0,  5},
@@ -189,12 +158,12 @@ private:
 
     void initFlake(int idx, bool activeNow, bool randomY) {
         auto& f = _flakes[idx];
-        f.x = rand01() * static_cast<float>(kTreeW);
-        f.y = randomY ? (rand01() * static_cast<float>(kTreeH - 14)) : (1.0f + rand01() * 14.0f);
+        f.x = rand01() * static_cast<float>(kW);
+        f.y = randomY ? (rand01() * static_cast<float>(kH - 16)) : (1.0f + rand01() * 14.0f);
         f.vx = 0.0f;
-        f.baseFall = 11.0f + rand01() * 20.0f; // px/s gentle natural snow fall
+        f.baseFall = 13.0f + rand01() * 24.0f;
         f.vy = f.baseFall;
-        f.mass = 0.72f + rand01() * 0.73f;
+        f.mass = 0.70f + rand01() * 0.78f;
         f.phase = rand01() * 6.28318f;
         f.fg = (idx & 1) != 0;
         f.radius = (f.fg && (idx % 3 == 0)) ? 2 : 1;
@@ -221,12 +190,11 @@ private:
         float linMag = sqrtf(linX * linX + linY * linY + linZ * linZ);
         float gyroMag = sqrtf(gx * gx + gy * gy);
 
-        // Build stillness while calm; sudden acceleration after being still triggers a snow flurry!
+        // Build stillness while calm; sudden acceleration after being still triggers a big snow flurry!
         if (linMag < 0.075f && gyroMag < 16.0f) {
             _stillness += dtSec * 1.15f;
             if (_stillness > 1.0f) _stillness = 1.0f;
         } else {
-            // Sudden acceleration jolt! Stronger burst the longer it was still
             if (linMag > 0.22f) {
                 float jolt = (linMag - 0.16f) * 1.45f;
                 if (jolt > 1.0f) jolt = 1.0f;
@@ -234,18 +202,16 @@ private:
                 _blizzard += burstBoost;
                 if (_blizzard > 1.0f) _blizzard = 1.0f;
 
-                // Kick active flakes with immediate upward/sideways snowglobe swirl!
                 if (_stillness > 0.35f) {
                     for (int i = 0; i < kMaxSnow; ++i) {
                         if (!_flakes[i].active) continue;
-                        _flakes[i].vx += (-linX * 95.0f + (rand01() - 0.5f) * 75.0f) * _flakes[i].mass;
-                        _flakes[i].vy += (-55.0f - rand01() * 65.0f) * burstBoost;
+                        _flakes[i].vx += (-linX * 105.0f + (rand01() - 0.5f) * 85.0f) * _flakes[i].mass;
+                        _flakes[i].vy += (-60.0f - rand01() * 70.0f) * burstBoost;
                     }
                 }
-                _stillness *= 0.20f; // Consume stillness so burst fires cleanly on sudden motion
+                _stillness *= 0.20f;
             } else if (gyroMag > 85.0f && _stillness > 0.45f) {
-                // Quick brisk head snap after being still also shakes loose extra snow!
-                _blizzard = fminf(1.0f, _blizzard + 0.35f * _stillness);
+                _blizzard = fminf(1.0f, _blizzard + 0.38f * _stillness);
                 _stillness *= 0.40f;
             } else {
                 _stillness = fmaxf(0.0f, _stillness - dtSec * 0.4f);
@@ -256,53 +222,44 @@ private:
         _blizzard *= expf(-0.14f * dtSec);
         if (_blizzard < 0.01f) _blizzard = 0.0f;
 
-        // Target active flake count: 22 calm -> up to 96 in full blizzard
+        // Active flake count: 54 calm across full 320px -> up to 170 in full snowglobe blizzard
         int targetActive = kBaseSnow + static_cast<int>(_blizzard * static_cast<float>(kMaxSnow - kBaseSnow));
         int currentActive = 0;
         for (int i = 0; i < kMaxSnow; ++i) {
             if (_flakes[i].active) currentActive++;
         }
-        // Spawn new flakes from the top (or scattered slightly when shaken hard)
         int toSpawn = targetActive - currentActive;
         if (toSpawn > 0) {
-            int maxPerFrame = 4; // Smooth organic pour-in instead of single-frame pop
+            int maxPerFrame = 7;
             for (int i = kBaseSnow; i < kMaxSnow && toSpawn > 0 && maxPerFrame > 0; ++i) {
                 if (!_flakes[i].active) {
                     initFlake(i, true, false);
                     _flakes[i].vy = _flakes[i].baseFall * (1.2f + _blizzard * 1.4f);
-                    _flakes[i].vx = _windX * 0.6f + (rand01() - 0.5f) * 35.0f;
+                    _flakes[i].vx = _windX * 0.6f + (rand01() - 0.5f) * 40.0f;
                     toSpawn--;
                     maxPerFrame--;
                 }
             }
         }
 
-        // Head turn/tilt momentum:
-        // - Turning head right (+gy) -> snow lags left (-vx)
-        // - Turning head left  (-gy) -> snow lags right (+vx)
-        // - Tilting head up    (-gx) -> snow lags down (+vy, screen +y is down)
-        // - Tilting head down  (+gx) -> snow lags up (-vy, flakes float upward!)
-        // Combine gyro angular velocity + angular acceleration + linear accel for silky inertial feel
+        // Head turn/tilt momentum across full 320x240 sky
         float dGx = (gx - _prevGx);
         float dGy = (gy - _prevGy);
         _prevGx = gx;
         _prevGy = gy;
 
-        float impulseX = (-gy * 1.85f) - (dGy * 1.1f) - (linX * 150.0f);
-        float impulseY = (-gx * 1.65f) - (dGx * 0.9f) + (linY * 140.0f);
+        float impulseX = (-gy * 2.0f) - (dGy * 1.15f) - (linX * 165.0f);
+        float impulseY = (-gx * 1.75f) - (dGx * 0.95f) + (linY * 150.0f);
 
-        // Clamp extreme spikes so snow always remains readable and graceful
-        if (impulseX >  260.0f) impulseX =  260.0f;
-        if (impulseX < -260.0f) impulseX = -260.0f;
-        if (impulseY >  240.0f) impulseY =  240.0f;
-        if (impulseY < -240.0f) impulseY = -240.0f;
+        if (impulseX >  280.0f) impulseX =  280.0f;
+        if (impulseX < -280.0f) impulseX = -280.0f;
+        if (impulseY >  250.0f) impulseY =  250.0f;
+        if (impulseY < -250.0f) impulseY = -250.0f;
 
-        // Momentum reservoir: responds fast to head motion, coasts smoothly with fluid drag!
         float blend = 1.0f - expf(-9.0f * dtSec);
         _windX += (impulseX - _windX) * blend;
         _windY += (impulseY - _windY) * blend;
 
-        // Air drag decays individual flake velocities gracefully toward terminal velocity + wind
         float dragX = expf(-2.1f * dtSec);
         float dragY = expf(-2.4f * dtSec);
 
@@ -310,8 +267,7 @@ private:
             auto& f = _flakes[i];
             if (!f.active) continue;
 
-            // Push each flake with parallax-weighted head momentum
-            float targetVx = _windX * f.mass + sinf(nowMs * 0.0018f + f.phase) * (8.0f + _blizzard * 18.0f);
+            float targetVx = _windX * f.mass + sinf(nowMs * 0.0018f + f.phase) * (9.0f + _blizzard * 20.0f);
             float targetVy = f.baseFall * (1.0f + lufsEnergy * 0.45f + _blizzard * 0.85f) + _windY * f.mass;
 
             f.vx = targetVx + (f.vx - targetVx) * dragX;
@@ -320,24 +276,22 @@ private:
             f.x += f.vx * dtSec;
             f.y += f.vy * dtSec;
 
-            // Wrap horizontally so head-pan momentum streams snow continuously across the scene
-            if (f.x < -2.0f) f.x += static_cast<float>(kTreeW + 4);
-            else if (f.x >= static_cast<float>(kTreeW + 2)) f.x -= static_cast<float>(kTreeW + 4);
+            // Wrap seamlessly across full 320px width
+            if (f.x < -2.0f) f.x += static_cast<float>(kW + 4);
+            else if (f.x >= static_cast<float>(kW + 2)) f.x -= static_cast<float>(kW + 4);
 
-            // Bottom/top wrap or settle out extra blizzard flakes cleanly
-            float floorY = static_cast<float>(f.fg ? (kTreeH - 8) : (kTreeH - 14));
+            float floorY = static_cast<float>(f.fg ? (kH - 6) : (kH - 14));
             if (f.y >= floorY) {
                 if (i >= kBaseSnow && currentActive > targetActive) {
                     f.active = false;
                     currentActive--;
                 } else {
                     f.y = 1.0f;
-                    f.x = rand01() * static_cast<float>(kTreeW);
+                    f.x = rand01() * static_cast<float>(kW);
                 }
             } else if (f.y < -4.0f) {
-                // Floated off the top during a sharp downward head nod -> wrap softly from bottom/top
                 f.y = floorY - 2.0f;
-                f.x = rand01() * static_cast<float>(kTreeW);
+                f.x = rand01() * static_cast<float>(kW);
             }
         }
     }
@@ -384,30 +338,42 @@ private:
         spr.fillCircle(cx, cy, 3, TFT_WHITE);
     }
 
-    void renderTreeSprite(float lufsEnergy, uint32_t nowMs) {
-        auto& s = _treeSpr;
+    void renderFullScene(float lufsEnergy, float fps, uint32_t nowMs) {
+        auto& s = _spr;
         uint16_t sky = s.color565(6, 11, 26);
         s.fillSprite(sky);
 
-        // Snowy ground hill (aligned with full-screen hillside: screen y=236 -> sprite y=212)
-        s.fillEllipse(100, 212, 185, 24, s.color565(205, 222, 245));
-        s.fillEllipse(100, 216, 180, 20, s.color565(232, 242, 255));
+        // Subtle twinkling distant stars across the entire winter night sky
+        static const int16_t kStars[][3] = {
+            {16, 26, 0}, {48, 48, 2}, {26, 84, 5}, {58, 122, 8}, {18, 150, 11}, {42, 178, 14},
+            {92, 34, 4}, {228, 30, 7},
+            {272, 42, 1}, {302, 64, 6}, {282, 98, 9}, {306, 134, 12}, {270, 160, 3}, {296, 184, 15},
+        };
+        for (const auto& st : kStars) {
+            float tw = 0.45f + 0.55f * sinf(nowMs * 0.0022f + st[2] * 0.9f);
+            uint8_t br = static_cast<uint8_t>(65 + tw * 125);
+            s.drawPixel(st[0], st[1], s.color565(br, static_cast<uint8_t>(br + 20), static_cast<uint8_t>(br + 55)));
+        }
 
-        // Background snowflakes (behind tree)
+        // Full-width snowy ground hill
+        s.fillEllipse(160, 236, 195, 24, s.color565(205, 222, 245));
+        s.fillEllipse(160, 240, 190, 20, s.color565(232, 242, 255));
+
+        // Background snowflakes across full 320px width (behind tree)
         uint16_t snowDim = s.color565(135, 165, 210);
         for (int i = 0; i < kMaxSnow; ++i) {
             const auto& f = _flakes[i];
             if (!f.active || f.fg) continue;
             int sx = static_cast<int>(f.x);
             int sy = static_cast<int>(f.y);
-            if (sx >= 0 && sx < kTreeW && sy >= 0 && sy < kTreeH) {
+            if (sx >= 0 && sx < kW && sy >= 0 && sy < kH) {
                 s.fillCircle(sx, sy, 1, snowDim);
             }
         }
 
-        // Wooden trunk
-        s.fillRect(88, 174, 24, 24, s.color565(105, 62, 34));
-        s.fillRect(96, 174, 8, 24, s.color565(128, 78, 44));
+        // Wooden trunk (centered at x = 160)
+        s.fillRect(kOx + 88, kOy + 174, 24, 24, s.color565(105, 62, 34));
+        s.fillRect(kOx + 96, kOy + 174, 8, 24, s.color565(128, 78, 44));
 
         // 4 Layered evergreen pine boughs (bottom -> top)
         struct Tier { int topY, botY, halfW; };
@@ -422,40 +388,43 @@ private:
         uint16_t pineLight = s.color565(34, 128, 68);
         uint16_t frost     = s.color565(195, 224, 245);
 
+        const int cx = kOx + 100; // 160
         for (int t = 0; t < 4; ++t) {
-            int ty = kTiers[t].topY;
-            int by = kTiers[t].botY;
+            int ty = kOy + kTiers[t].topY;
+            int by = kOy + kTiers[t].botY;
             int hw = kTiers[t].halfW;
-            s.fillTriangle(100, ty, 100 - hw, by, 100 + hw, by, pineDark);
-            s.fillTriangle(100, ty + 4, 100 - (hw * 7) / 9, by - 2, 100 + (hw * 5) / 9, by - 2, pineMid);
-            s.fillTriangle(100, ty + 5, 100 - (hw * 3) / 5, by - 6, 100 - 4, by - 6, pineLight);
-            s.drawLine(100 - hw, by, 100 - hw + 10, by - 2, frost);
-            s.drawLine(100 + hw, by, 100 + hw - 10, by - 2, frost);
+            s.fillTriangle(cx, ty, cx - hw, by, cx + hw, by, pineDark);
+            s.fillTriangle(cx, ty + 4, cx - (hw * 7) / 9, by - 2, cx + (hw * 5) / 9, by - 2, pineMid);
+            s.fillTriangle(cx, ty + 5, cx - (hw * 3) / 5, by - 6, cx - 4, by - 6, pineLight);
+            s.drawLine(cx - hw, by, cx - hw + 10, by - 2, frost);
+            s.drawLine(cx + hw, by, cx + hw - 10, by - 2, frost);
         }
 
         // Draped warm golden garlands
         uint16_t garland = s.color565(190, 152, 52);
-        s.drawLine(74, 70, 122, 62, garland);
-        s.drawLine(62, 102, 134, 92, garland);
-        s.drawLine(46, 134, 148, 122, garland);
-        s.drawLine(34, 166, 160, 152, garland);
+        s.drawLine(kOx + 74, kOy + 70,  kOx + 122, kOy + 62,  garland);
+        s.drawLine(kOx + 62, kOy + 102, kOx + 134, kOy + 92,  garland);
+        s.drawLine(kOx + 46, kOy + 134, kOx + 148, kOy + 122, garland);
+        s.drawLine(kOx + 34, kOy + 166, kOx + 160, kOy + 152, garland);
 
         // Wrapped Christmas presents under the tree
-        s.fillRect(46, 184, 26, 18, s.color565(205, 34, 48));
-        s.fillRect(57, 184, 4, 18, s.color565(255, 212, 60));
-        s.fillRect(46, 191, 26, 3, s.color565(255, 212, 60));
+        s.fillRect(kOx + 46, kOy + 184, 26, 18, s.color565(205, 34, 48));
+        s.fillRect(kOx + 57, kOy + 184, 4, 18, s.color565(255, 212, 60));
+        s.fillRect(kOx + 46, kOy + 191, 26, 3, s.color565(255, 212, 60));
 
-        s.fillRect(126, 182, 28, 20, s.color565(36, 122, 220));
-        s.fillRect(138, 182, 4, 20, s.color565(235, 242, 255));
-        s.fillRect(126, 190, 28, 3, s.color565(235, 242, 255));
+        s.fillRect(kOx + 126, kOy + 182, 28, 20, s.color565(36, 122, 220));
+        s.fillRect(kOx + 138, kOy + 182, 4, 20, s.color565(235, 242, 255));
+        s.fillRect(kOx + 126, kOy + 190, 28, 3, s.color565(235, 242, 255));
 
-        s.fillRect(104, 189, 18, 14, s.color565(28, 170, 78));
-        s.fillRect(111, 189, 4, 14, s.color565(255, 58, 70));
+        s.fillRect(kOx + 104, kOy + 189, 18, 14, s.color565(28, 170, 78));
+        s.fillRect(kOx + 111, kOy + 189, 4, 14, s.color565(255, 58, 70));
 
         // 28 Christmas Fairy Lights
         bool chasing = beatChaseActive(nowMs);
         for (int i = 0; i < kNumLights; ++i) {
             const Bulb& b = kBulbs[i];
+            int bx = kOx + b.x;
+            int by = kOy + b.y;
             const Rgb& col = kPalette[b.colorIdx];
 
             float wave = 0.5f + 0.5f * sinf(_twinklePhase + static_cast<float>(b.phaseOff) * 0.43f);
@@ -482,18 +451,18 @@ private:
 
             if (halo > 0.12f) {
                 int hr = 4 + static_cast<int>(halo * 4.5f);
-                s.drawCircle(b.x, b.y, hr, rgbScaled(s, col, halo * 0.45f));
+                s.drawCircle(bx, by, hr, rgbScaled(s, col, halo * 0.45f));
                 if (halo > 0.55f) {
                     int arm = 4 + static_cast<int>(halo * 4.0f);
                     uint16_t spCol = rgbScaled(s, col, halo * 0.75f);
-                    s.drawFastHLine(b.x - arm, b.y, arm * 2 + 1, spCol);
-                    s.drawFastVLine(b.x, b.y - arm, arm * 2 + 1, spCol);
+                    s.drawFastHLine(bx - arm, by, arm * 2 + 1, spCol);
+                    s.drawFastVLine(bx, by - arm, arm * 2 + 1, spCol);
                 }
             }
 
-            s.fillCircle(b.x, b.y, 3, rgbScaled(s, col, br));
+            s.fillCircle(bx, by, 3, rgbScaled(s, col, br));
             if (br > 0.68f) {
-                s.fillCircle(b.x, b.y, 1, TFT_WHITE);
+                s.fillCircle(bx, by, 1, TFT_WHITE);
             }
         }
 
@@ -503,27 +472,24 @@ private:
         _starGlow = (targetStarGlow > _starGlow)
             ? (_starGlow * 0.55f + targetStarGlow * 0.45f)
             : (_starGlow * 0.88f + targetStarGlow * 0.12f);
-        drawStar(s, 100, 20, 12.0f, 5.2f, _starGlow);
+        drawStar(s, cx, kOy + 20, 12.0f, 5.2f, _starGlow);
 
-        // Foreground snowflakes drifting in front of tree with momentum
+        // Foreground snowflakes drifting across full 320x240 screen with momentum
         uint16_t snowBright = s.color565(225, 240, 255);
         for (int i = 0; i < kMaxSnow; ++i) {
             const auto& f = _flakes[i];
             if (!f.active || !f.fg) continue;
             int sx = static_cast<int>(f.x);
             int sy = static_cast<int>(f.y);
-            if (sx >= 1 && sx < kTreeW - 1 && sy >= 1 && sy < kTreeH - 1) {
+            if (sx >= 1 && sx < kW - 1 && sy >= 1 && sy < kH - 1) {
                 s.fillCircle(sx, sy, f.radius, snowBright);
             }
         }
-    }
 
-    void renderFpsOnly(float fps) {
-        auto& s = _fpsSpr;
-        s.fillSprite(s.color565(6, 11, 26));
+        // Minimal top-right FPS readout only
         s.setTextSize(1);
         s.setTextColor(s.color565(120, 255, 170));
-        s.setCursor(2, 3);
+        s.setCursor(264, 8);
         s.printf("%4.1f fps", fps);
     }
 };
