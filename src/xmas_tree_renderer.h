@@ -27,17 +27,9 @@ public:
         _treeSpr.setColorDepth(16);
         _treeSpr.createSprite(kTreeW, kTreeH);
 
-        _hudSpr.setPsram(true);
-        _hudSpr.setColorDepth(16);
-        _hudSpr.createSprite(320, 24);
-
-        _lufsSpr.setPsram(true);
-        _lufsSpr.setColorDepth(16);
-        _lufsSpr.createSprite(54, 196);
-
-        _beatSpr.setPsram(true);
-        _beatSpr.setColorDepth(16);
-        _beatSpr.createSprite(54, 196);
+        _fpsSpr.setPsram(true);
+        _fpsSpr.setColorDepth(16);
+        _fpsSpr.createSprite(56, 14);
 
         // Initialize snow particles with deterministic spread
         uint32_t seed = 0xC0DE2026u;
@@ -56,14 +48,21 @@ public:
         if (!_display) return;
         uint16_t sky = _display->color565(6, 11, 26);
         _display->fillScreen(sky);
-        // Subtle distant stars in side margins
-        uint16_t dimStar = _display->color565(90, 115, 165);
-        _display->drawPixel(14, 38, dimStar);
-        _display->drawPixel(42, 62, dimStar);
-        _display->drawPixel(278, 44, dimStar);
-        _display->drawPixel(304, 72, dimStar);
+        // Full-width snowy ground hill matching the centered tree sprite seamlessly
+        _display->fillEllipse(160, 236, 185, 24, _display->color565(205, 222, 245));
+        _display->fillEllipse(160, 240, 180, 20, _display->color565(232, 242, 255));
+        // Subtle distant stars across the open winter night sky
+        uint16_t dimStar  = _display->color565(95, 120, 175);
+        uint16_t paleStar = _display->color565(170, 195, 240);
+        static const int16_t kStars[][3] = {
+            {14, 28, 1}, {44, 52, 0}, {26, 86, 0}, {48, 124, 1}, {18, 152, 0}, {38, 178, 0},
+            {276, 38, 1}, {302, 64, 0}, {284, 98, 0}, {306, 134, 1}, {274, 162, 0}, {296, 184, 0},
+        };
+        for (const auto& st : kStars) {
+            if (st[2]) _display->fillCircle(st[0], st[1], 1, paleStar);
+            else       _display->drawPixel(st[0], st[1], dimStar);
+        }
         _lastHudMs = 0;
-        _lastSideMs = 0;
     }
 
     // Called whenever a beat pulse arrives from Beat This! Live Zero
@@ -94,6 +93,7 @@ public:
     void drawFrame(float lufsDb, float lufsEnergy, float fps,
                    bool bleConnected, bool usbMounted, bool bleAudioStreaming,
                    uint32_t nowMs) {
+        (void)lufsDb; (void)bleConnected; (void)usbMounted; (void)bleAudioStreaming;
         if (!_display) return;
 
         // Auto-return to LUFS twinkle mode 4 seconds after beats stop
@@ -119,20 +119,11 @@ public:
         _display->startWrite();
         _treeSpr.pushSprite(_display, kTreeX, kTreeY);
 
-        // Side widgets (LUFS meter + Beat color chase card) at ~15 Hz
-        if (nowMs - _lastSideMs >= 66) {
-            _lastSideMs = nowMs;
-            renderLufsMeter(lufsDb, lufsEnergy);
-            renderBeatPanel(nowMs, bleAudioStreaming);
-            _lufsSpr.pushSprite(_display, 3, 36);
-            _beatSpr.pushSprite(_display, 263, 36);
-        }
-
-        // Top HUD bar at 4 Hz
+        // Minimal top-right FPS readout only (4 Hz)
         if (nowMs - _lastHudMs >= 250) {
             _lastHudMs = nowMs;
-            renderHud(fps, bleConnected, usbMounted);
-            _hudSpr.pushSprite(_display, 0, 0);
+            renderFpsOnly(fps);
+            _fpsSpr.pushSprite(_display, 262, 6);
         }
         _display->endWrite();
     }
@@ -140,9 +131,7 @@ public:
 private:
     LGFX_Device* _display = nullptr;
     LGFX_Sprite _treeSpr;
-    LGFX_Sprite _hudSpr;
-    LGFX_Sprite _lufsSpr;
-    LGFX_Sprite _beatSpr;
+    LGFX_Sprite _fpsSpr;
 
     float _snowX[kNumSnow] = {};
     float _snowY[kNumSnow] = {};
@@ -154,7 +143,6 @@ private:
     float _starPulse = 0.0f;
     uint32_t _lastFrameMs = 0;
     uint32_t _lastHudMs = 0;
-    uint32_t _lastSideMs = 0;
     uint32_t _lastBeatMs = 0;
     uint8_t  _activeColor = 0;
     bool     _beatChaseActive = false;
@@ -223,9 +211,9 @@ private:
         uint16_t sky = s.color565(6, 11, 26);
         s.fillSprite(sky);
 
-        // Snowy ground hill
-        s.fillEllipse(100, 212, 112, 22, s.color565(205, 222, 245));
-        s.fillEllipse(100, 216, 108, 18, s.color565(232, 242, 255));
+        // Snowy ground hill (aligned with full-screen hillside: screen y=236 -> sprite y=212)
+        s.fillEllipse(100, 212, 185, 24, s.color565(205, 222, 245));
+        s.fillEllipse(100, 216, 180, 20, s.color565(232, 242, 255));
 
         // Falling background snow (behind tree)
         uint16_t snowDim = s.color565(135, 165, 210);
@@ -368,86 +356,12 @@ private:
         }
     }
 
-    void renderLufsMeter(float lufsDb, float energy) {
-        auto& s = _lufsSpr;
-        uint16_t bg = s.color565(6, 11, 26);
-        s.fillSprite(bg);
-        s.setTextSize(1);
-        s.setTextColor(s.color565(135, 175, 225));
-        s.setCursor(10, 2);
-        s.print("LUFS");
-
-        // Vertical rounded bar frame
-        int bx = 17, by = 16, bw = 18, bh = 148;
-        s.drawRoundRect(bx, by, bw, bh, 4, s.color565(42, 64, 100));
-        int fillH = static_cast<int>(energy * (bh - 4));
-        if (fillH > 0) {
-            for (int y = 0; y < fillH; y += 2) {
-                float frac = static_cast<float>(y) / static_cast<float>(bh - 4);
-                uint16_t c = (frac < 0.55f) ? s.color565(40, 225, 130)
-                           : (frac < 0.82f) ? s.color565(255, 210, 45)
-                                            : s.color565(255, 65, 80);
-                s.fillRect(bx + 2, by + bh - 2 - y - 2, bw - 4, 2, c);
-            }
-        }
-        s.setTextColor(TFT_WHITE);
-        s.setCursor(4, 170);
-        s.printf("%5.1f", lufsDb);
-        s.setTextColor(s.color565(115, 145, 185));
-        s.setCursor(10, 182);
-        s.print("LUFS");
-    }
-
-    void renderBeatPanel(uint32_t nowMs, bool bleAudioStreaming) {
-        auto& s = _beatSpr;
-        uint16_t bg = s.color565(6, 11, 26);
-        s.fillSprite(bg);
-        bool chasing = beatChaseActive(nowMs);
-
-        s.setTextSize(1);
-        s.setTextColor(chasing ? s.color565(255, 220, 90) : s.color565(135, 195, 240));
-        s.setCursor(8, 2);
-        s.print(chasing ? "CHASE!" : "TWINKLE");
-
-        // 4 vertical Christmas light color indicator bulbs (R -> G -> Y -> B)
-        static const char* kNames[4] = {"RED", "GRN", "YEL", "BLU"};
-        for (int i = 0; i < 4; ++i) {
-            int cy = 36 + i * 36;
-            bool lit = !chasing || (i == _activeColor);
-            float br = lit ? (chasing ? 1.0f : 0.72f) : 0.16f;
-            if (lit && chasing) {
-                s.drawCircle(27, cy, 11, rgbScaled(s, kPalette[i], 0.55f));
-            }
-            s.fillCircle(27, cy, 7, rgbScaled(s, kPalette[i], br));
-            if (lit) s.fillCircle(27, cy, 2, TFT_WHITE);
-            s.setTextColor(lit ? TFT_WHITE : s.color565(70, 85, 110));
-            s.setCursor(18, cy + 12);
-            s.print(kNames[i]);
-        }
-
-        s.setTextColor(bleAudioStreaming ? s.color565(90, 210, 255) : s.color565(100, 130, 165));
-        s.setCursor(6, 180);
-        s.print(bleAudioStreaming ? "BLE MIC" : "XMAS!");
-    }
-
-    void renderHud(float fps, bool bleConnected, bool usbMounted) {
-        auto& s = _hudSpr;
+    void renderFpsOnly(float fps) {
+        auto& s = _fpsSpr;
         s.fillSprite(s.color565(6, 11, 26));
-        uint16_t col = bleConnected ? s.color565(90, 210, 255)
-                     : (usbMounted  ? s.color565(60, 230, 140)
-                                    : s.color565(130, 145, 170));
-        s.fillCircle(12, 12, 4, col);
         s.setTextSize(1);
-        s.setTextColor(col);
-        s.setCursor(22, 8);
-        s.print(bleConnected ? "BLE OK" : (usbMounted ? "USB OK" : "IDLE"));
-
-        s.setTextColor(s.color565(255, 220, 95));
-        s.setCursor(102, 8);
-        s.print("XMAS TREE (tap top)");
-
         s.setTextColor(s.color565(120, 255, 170));
-        s.setCursor(264, 8);
+        s.setCursor(2, 3);
         s.printf("%4.1f fps", fps);
     }
 };

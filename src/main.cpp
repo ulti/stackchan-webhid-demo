@@ -1264,7 +1264,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("Merry Xmas! v0.4.0", 3000);
+    setSpeech("Merry Xmas! v0.4.1", 3000);
 }
 
 void loop() {
