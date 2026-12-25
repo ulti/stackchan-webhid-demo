@@ -283,7 +283,7 @@
 <body>
 
 <header>
-  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.5.2</span></h1>
+  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.5.2a</span></h1>
   <div class="row">
     <button id="btnConnectBle" class="primary">Connect BLE</button>
     <button id="btnConnectUsb">WebUSB</button>
@@ -483,7 +483,7 @@
 
 <!-- Firmware Flasher & Download -->
 <div class="card">
-  <h2><span>Firmware Flasher (v0.5.2 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
+  <h2><span>Firmware Flasher (v0.5.2a · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
   <div class="row" style="margin-bottom:8px">
     <button id="btnFlashBle" class="primary" onclick="flashViaBleOta()" disabled title="Wireless OTA update over BLE (requires v0.3.2+)">⚡ Flash via BLE OTA</button>
     <button id="btnBootMode" onclick="enterBootloader()" disabled title="Reboot StackChan into Download Mode over USB/BLE">Reboot to Download Mode</button>
@@ -675,10 +675,15 @@ $('btnConnectBle').addEventListener('click', async () => {
       let off = 0;
       while (off < combined.length) {
         const magic = combined[off];
-        if (magic === 0x4F) { // BLE OTA ACK (7 bytes)
+        if (bleOtaRunning && magic === 0x4F) { // BLE OTA ACK (7 bytes: 0x4F, 0x81/0x82/0x83/0x86, status, u32)
           if (off + 7 > combined.length) break;
           const respType = combined[off + 1];
           const status = combined[off + 2];
+          const isValidResp = (respType === 0x81 || respType === 0x82 || respType === 0x83 || respType === 0x86);
+          if (!isValidResp || status > 10) {
+            off++;
+            continue;
+          }
           const ackDv = new DataView(combined.buffer, combined.byteOffset + off + 3, 4);
           const written = ackDv.getUint32(0, true);
           off += 7;
@@ -687,8 +692,8 @@ $('btnConnectBle').addEventListener('click', async () => {
             bleOtaAckResolver = null;
             fn({ respType, status, written });
           }
-        } else if (!bleOtaRunning && magic === 0x56) {
-          // Security Camera BLE Video / Status Packet:
+        } else if (magic === 0x56) {
+          // Security Camera BLE Video / Status Packet (still parse & skip cleanly during OTA so JPEG bytes never fake 0x4F ACKs!)
           // [0x56, 0x4A, frameId, totalLen(u16), offset(u16), chunkLen(u16), payload[chunkLen]]
           if (off + 1 >= combined.length) break;
           if (combined[off + 1] !== 0x4A) { off++; continue; }
@@ -701,7 +706,7 @@ $('btnConnectBle').addEventListener('click', async () => {
             const err16 = vdv.getUint16(6, true);
             const qual  = combined[off + 8];
             off += 9;
-            onCamStatusPacket(flags, err16, qual);
+            if (!bleOtaRunning) onCamStatusPacket(flags, err16, qual);
           } else {
             const pktOff   = vdv.getUint16(5, true);
             const chunkLen = vdv.getUint16(7, true);
@@ -709,19 +714,19 @@ $('btnConnectBle').addEventListener('click', async () => {
               if (off + 9 + chunkLen > combined.length) break;
               const payload = combined.subarray(off + 9, off + 9 + chunkLen);
               off += 9 + chunkLen;
-              onCamJpegChunk(frameId, totalLen, pktOff, payload);
+              if (!bleOtaRunning) onCamJpegChunk(frameId, totalLen, pktOff, payload);
             } else {
               off++;
             }
           }
-        } else if (!bleOtaRunning && magic === 0x41) {
+        } else if (magic === 0x41) {
           // BLE Mic IMA-ADPCM Audio Frame: [0x41, 0x55, seq(2), pred(2), stepIdx(1), 220 B ADPCM] = 227 bytes
           if (off + 1 >= combined.length) break;
           if (combined[off + 1] !== 0x55) { off++; continue; }
           if (off + 227 > combined.length) break;
           const pkt = combined.subarray(off, off + 227);
           off += 227;
-          if (bleMicRunning) onBleAdpcmPacket(pkt);
+          if (!bleOtaRunning && bleMicRunning) onBleAdpcmPacket(pkt);
         } else if (!bleOtaRunning && !bleMicRunning && magic === VENDOR_MAGIC) { // Telemetry frame (32 bytes)
           if (off + 1 + PAYLOAD_LEN > combined.length) break;
           const payload = combined.slice(off + 1, off + 1 + PAYLOAD_LEN);
@@ -2147,10 +2152,15 @@ async function flashViaBleOta() {
     return;
   }
   if (bleMicRunning) await stopBleMicDance(true);
-  if (curScreenMode === 4) {
-    // Pause BLE camera video stream before starting BLE OTA so ACKs are unobstructed
-    sendOut(new Uint8Array([0x11, 0, secCamLedsOn ? 1 : 0, 1, 0, 30, 0]));
-    await new Promise(r => setTimeout(r, 250));
+  if (typeof stopCamJoystick === 'function') stopCamJoystick();
+  // Always stop any active Security Camera / BLE video stream (even if page was refreshed while device stayed in Cam mode!)
+  {
+    const stopCamFrame = new Uint8Array(1 + PAYLOAD_LEN);
+    stopCamFrame[0] = VENDOR_MAGIC;
+    stopCamFrame[1] = 0x0E; // CMD_SET_SCREEN_MODE -> 3 (Xmas Tree, exits Security Cam cleanly)
+    stopCamFrame[2] = 3;
+    try { await bleWriteRaw(stopCamFrame, true); } catch (_) {}
+    await new Promise(r => setTimeout(r, 400));
   }
   bleOtaRunning = true;
   bleTxQueue = [];
