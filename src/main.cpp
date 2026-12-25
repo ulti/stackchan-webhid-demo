@@ -25,6 +25,7 @@ uint32_t tud_vendor_n_read(uint8_t idx, void* buffer, uint32_t bufsize);
 #include "ima_adpcm.h"
 #include "lufs_meter.h"
 #include "xmas_tree_renderer.h"
+#include "security_cam.h"
 
 using namespace sc_hid;
 
@@ -123,7 +124,8 @@ static AudioSpectrum256 sSpectrum;
 static StackChanVisualizer sViz;
 static LufsMeter sLufs;
 static XmasTreeRenderer sXmas;
-static uint8_t sScreenMode = 3; // 0=Face, 1=60Hz Viz, 2=Combo, 3=Christmas Tree (default for Christmas Eve!)
+static SecurityCamController sSecCam;
+static uint8_t sScreenMode = 3; // 0=Face, 1=60Hz Viz, 2=Combo, 3=Christmas Tree, 4=Security Cam
 static float sMeasuredFps = 60.0f;
 static float sAxF = 0.0f, sAyF = 0.0f, sAzF = 1.0f;
 static float sGxF = 0.0f, sGyF = 0.0f, sGzF = 0.0f;
@@ -296,7 +298,7 @@ static void onUsbAudioEvent(void* arg, esp_event_base_t base, int32_t id, void* 
 static void manageAudioModeCore1(uint32_t now) {
     enum DesiredMode : uint8_t { WANT_OFF = 0, WANT_MIC = 1, WANT_SPK = 2 };
     DesiredMode want = WANT_MIC;
-    if (sBleOta.active()) {
+    if (sBleOta.active() || sScreenMode == 4) {
         sBleAudioStream = false;
         want = WANT_OFF;
     } else {
@@ -632,6 +634,7 @@ static void hsvToRgb(uint8_t h, uint8_t s, uint8_t v, uint8_t& r, uint8_t& g, ui
 }
 
 static void updateLeds(uint32_t now) {
+    if (sScreenMode == 4 || sSecCam.ownsI2c()) return;
     static uint32_t lastLedMs = 0;
     if (now - lastLedMs < 55) return;
     lastLedMs = now;
@@ -735,7 +738,9 @@ static void handleHidPacket(const OutPacket& pkt) {
             sLedG = d[2];
             sLedB = d[3];
             sLedEffect = d[4];
-            if (sLedEffect == LED_OFF) {
+            if (sScreenMode == 4) {
+                sSecCam.setLedColor(sLedR, sLedG, sLedB, sLedEffect != LED_OFF);
+            } else if (sLedEffect == LED_OFF) {
                 M5StackChan.showRgbColor(0, 0, 0);
             } else if (sLedEffect == LED_SOLID) {
                 M5StackChan.showRgbColor(sLedR, sLedG, sLedB);
@@ -743,6 +748,7 @@ static void handleHidPacket(const OutPacket& pkt) {
             break;
         }
         case CMD_SET_ONE_LED: {
+            if (sSecCam.ownsI2c()) break;
             uint8_t idx = d[1];
             if (idx < 12) {
                 sLedEffect = LED_SOLID;
@@ -752,6 +758,7 @@ static void handleHidPacket(const OutPacket& pkt) {
             break;
         }
         case CMD_PLAY_SOUND: {
+            if (sScreenMode == 4) break;
             uint16_t freq = read_u16(d + 1);
             uint16_t dur  = read_u16(d + 3);
             uint8_t preset = d[5];
@@ -782,6 +789,7 @@ static void handleHidPacket(const OutPacket& pkt) {
             break;
         }
         case CMD_PLAY_ANIM: {
+            if (sScreenMode == 4) break; // Security Cam mode: manual servo control only
             startAnimation(d[1]);
             break;
         }
@@ -806,9 +814,8 @@ static void handleHidPacket(const OutPacket& pkt) {
             // Notify Christmas Tree beat-chase lights (Red -> Green -> Yellow -> Blue -> Red!)
             sXmas.onBeat(isDownbeat, beatInBar, beatsPerBar, now);
 
-            // In Christmas Tree mode, skip servo movement so the onboard mic hears only the music
-            // (manual touchpad panning still works anytime for snowglobe momentum!)
-            if (sScreenMode == 3) {
+            // In Christmas Tree or Security Cam mode, skip servo movement
+            if (sScreenMode == 3 || sScreenMode == 4) {
                 sAnimCount = 0;
                 break;
             }
@@ -862,12 +869,23 @@ static void handleHidPacket(const OutPacket& pkt) {
             break;
         }
         case CMD_SET_SCREEN_MODE: {
-            uint8_t m = d[1] % 4;
+            uint8_t m = d[1] % 5;
+            uint8_t prev = sScreenMode;
             sScreenMode = m;
-            if (sScreenMode == 1) {
-                sViz.enterVisualizerMode();
-            } else if (sScreenMode == 3) {
-                sXmas.enterXmasMode();
+            if (sScreenMode == 4) {
+                sAnimCount = 0;
+                sNoteIdx = sNoteCount;
+                sBleAudioStream = false;
+                sSecCam.setActive(true);
+            } else {
+                if (prev == 4) {
+                    sSecCam.setActive(false);
+                }
+                if (sScreenMode == 1) {
+                    sViz.enterVisualizerMode();
+                } else if (sScreenMode == 3) {
+                    sXmas.enterXmasMode();
+                }
             }
             break;
         }
@@ -877,14 +895,30 @@ static void handleHidPacket(const OutPacket& pkt) {
             break;
         }
         case CMD_SET_BLE_AUDIO: {
+            if (sScreenMode == 4) {
+                sBleAudioStream = false;
+                break;
+            }
             sBleAudioStream = (d[1] != 0);
             sBleAudioFifoLen = 0;
             sBleAudioSeq = 0;
             sAdpcmEnc.reset();
             break;
         }
+        case CMD_SET_SEC_CAM: {
+            bool camOn    = (d[1] != 0);
+            bool ledsOn   = (d[2] != 0);
+            bool screenOn = (d[3] != 0);
+            uint8_t res   = d[4];
+            uint8_t qual  = d[5];
+            uint8_t ori   = d[6];
+            sLedEffect = ledsOn ? LED_SOLID : LED_OFF;
+            sSecCam.configure(camOn, ledsOn, screenOn, res, qual, ori);
+            break;
+        }
         case CMD_ENTER_BOOT: {
             if (d[1] == 0xB0 && d[2] == 0x07) {
+                if (sSecCam.isCamRunning()) sSecCam.pauseForOta();
                 setSpeech("Download Mode...", 0);
                 sFace.nowMs = millis();
                 sAvatar.draw(sFace);
@@ -902,6 +936,7 @@ static void handleHidPacket(const OutPacket& pkt) {
 // Local Pet Behaviors (Touch, Shake, Proximity, Idle)
 // ============================================================================
 static void updatePetBehaviors(uint32_t now) {
+    if (sScreenMode == 4 || sSecCam.ownsI2c()) return;
     auto& ts = M5StackChan.TouchSensor;
 
     // 1. Top 3-zone capacitive touch gestures
@@ -1079,9 +1114,9 @@ static void sendHidTelemetry(uint32_t now) {
     if (now - lastTxMs < 66) return; // ~15 Hz
     lastTxMs = now;
 
-    // Sample slower sensors every ~500 ms
+    // Sample slower sensors every ~500 ms (skip I2C reads while GC0308 camera owns I2C)
     static uint32_t lastSlowMs = 0;
-    if (now - lastSlowMs >= 500) {
+    if (!sSecCam.ownsI2c() && (now - lastSlowMs >= 500)) {
         lastSlowMs = now;
         sBattMv = static_cast<uint16_t>(M5StackChan.getBatteryVoltage() * 1000.0f);
         sBattMa = static_cast<int16_t>(M5StackChan.getBatteryCurrent() * 1000.0f);
@@ -1134,9 +1169,10 @@ static void sendHidTelemetry(uint32_t now) {
         }
     }
 
-    // Also stream over BLE NUS serial at ~10 Hz when a BLE client is connected (paused during BLE OTA / BLE mic audio)
+    // Also stream over BLE NUS serial at ~10 Hz when a BLE client is connected (paused during BLE OTA / BLE mic audio / live BLE camera stream)
     static uint32_t lastBleTxMs = 0;
-    if (!sBleOta.active() && !sBleAudioStream && sBleSerial.isConnected() && (now - lastBleTxMs >= 100)) {
+    bool bleCamBusy = (sScreenMode == 4 && sSecCam.isCamRunning());
+    if (!sBleOta.active() && !sBleAudioStream && !bleCamBusy && sBleSerial.isConnected() && (now - lastBleTxMs >= 100)) {
         lastBleTxMs = now;
         uint8_t frame[1 + kPayloadSize];
         frame[0] = kVendorMagic;
@@ -1251,6 +1287,7 @@ void setup() {
     sAvatar.begin(M5StackChan.Display());
     sViz.begin(M5StackChan.Display());
     sXmas.begin(M5StackChan.Display());
+    sSecCam.begin(M5StackChan.Display());
     if (sScreenMode == 1) {
         sViz.enterVisualizerMode();
     } else if (sScreenMode == 3) {
@@ -1264,7 +1301,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("Merry Xmas! v0.4.5", 3000);
+    setSpeech("StackChan Cam v0.5.0", 3000);
 }
 
 void loop() {
@@ -1283,6 +1320,9 @@ void loop() {
 
     // Fast dedicated path during BLE OTA so PSRAM/flash writes & BLE RX run at full radio speed
     pollBleSerial(now);
+    if (sBleOta.active() && sSecCam.isActive()) {
+        sSecCam.pauseForOta();
+    }
     manageAudioModeCore1(now);
     if (sBleOta.active()) {
         if (sBleOta.tick(now)) {
@@ -1295,6 +1335,27 @@ void loop() {
         return;
     }
 
+    // Apply any pending Security Camera hardware / I2C / LED / backlight transitions
+    sSecCam.syncHardware(!sMicActive && !sSpkActive);
+
+    // Process incoming WebHID & WebUSB Vendor commands (servos work via UART even when camera owns I2C)
+    OutPacket pkt;
+    while (sOutQueue && xQueueReceive(sOutQueue, &pkt, 0) == pdTRUE) {
+        handleHidPacket(pkt);
+    }
+    pollVendorUsb();
+
+    // Re-sync immediately if a BLE/USB command just toggled Security Camera, LEDs, or exited mode 4
+    sSecCam.syncHardware(!sMicActive && !sSpkActive);
+
+    // Dedicated Security Camera Mode loop: manual pan/tilt only, live BLE JPEG video stream
+    if (sScreenMode == 4) {
+        sSecCam.tick(sBleSerial, now);
+        sendHidTelemetry(now);
+        vTaskDelay(1);
+        return;
+    }
+
     // Poll M5 (display touch) every loop; throttle body Si12T touch I2C to 25 Hz during 60 Hz modes
     M5.update();
     static uint32_t lastTouchI2cMs = 0;
@@ -1302,15 +1363,6 @@ void loop() {
         lastTouchI2cMs = now;
         M5StackChan.TouchSensor.update();
     }
-
-    // Process incoming WebHID commands
-    OutPacket pkt;
-    while (sOutQueue && xQueueReceive(sOutQueue, &pkt, 0) == pdTRUE) {
-        handleHidPacket(pkt);
-    }
-
-    // Process incoming WebUSB Vendor (cls=0xFF) commands
-    pollVendorUsb();
 
     updatePetBehaviors(now);
     updateAudio(now);

@@ -171,12 +171,69 @@
     overflow-y: auto;
     word-break: break-all;
   }
+  #camStage {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    background: #060911;
+    border: 1px solid #243350;
+    border-radius: 12px;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 10px;
+  }
+  #camImg {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: none;
+  }
+  #camPlaceholder {
+    text-align: center;
+    color: var(--muted);
+    font-size: 0.86rem;
+    padding: 16px;
+  }
+  #camOverlay {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    right: 8px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    pointer-events: none;
+    font-size: 0.72rem;
+    font-family: ui-monospace, Consolas, monospace;
+  }
+  .cam-pill {
+    background: rgba(8, 12, 22, 0.78);
+    border: 1px solid rgba(110, 145, 200, 0.3);
+    color: #e6eefc;
+    border-radius: 999px;
+    padding: 3px 9px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .rec-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #64748b;
+  }
+  .rec-dot.live {
+    background: #ff3b5c;
+    box-shadow: 0 0 8px #ff3b5c;
+  }
 </style>
 </head>
 <body>
 
 <header>
-  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.4.5</span></h1>
+  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.5.0</span></h1>
   <div class="row">
     <button id="btnConnectBle" class="primary">Connect BLE</button>
     <button id="btnConnectUsb">WebUSB</button>
@@ -207,11 +264,47 @@
   </div>
 </div>
 
+<!-- Security Camera Mode (BLE Live Video) -->
+<div class="card">
+  <h2>
+    <span>📷 Security Camera (BLE Live View)</span>
+    <span id="camStats">Standby</span>
+  </h2>
+  <div id="camStage">
+    <img id="camImg" alt="StackChan Security Camera Stream" />
+    <div id="camPlaceholder">Connect BLE and tap <strong>📷 Start Security Cam</strong> to view live video.<br><span style="font-size:0.75rem">Servos stay still unless you pan/tilt above.</span></div>
+    <div id="camOverlay">
+      <span class="cam-pill"><span class="rec-dot" id="camRecDot"></span><span id="camLiveLabel">STANDBY</span></span>
+      <span class="cam-pill" id="camMetaPill">160×120</span>
+    </div>
+  </div>
+  <div class="row" style="margin-bottom:8px">
+    <button id="btnSecCamMode" class="primary" onclick="toggleSecCamMode()" disabled>📷 Start Security Cam</button>
+    <button id="btnCamPower" class="active" onclick="toggleSecCamPower()" disabled>📹 Camera: ON</button>
+    <button id="btnCamLeds" onclick="toggleSecCamLeds()" disabled>💡 LEDs: OFF</button>
+    <button id="btnCamScreen" class="active" onclick="toggleSecCamScreen()" disabled>🖥 Screen: ON</button>
+  </div>
+  <div class="row" style="align-items:center">
+    <select id="camResSelect" onchange="sendSecCamConfig()" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:6px 8px;font-size:0.82rem">
+      <option value="0" selected>160×120 Fast (~8-14 fps)</option>
+      <option value="1">320×240 Sharp (~3-6 fps)</option>
+    </select>
+    <select id="camQualSelect" onchange="sendSecCamConfig()" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:6px 8px;font-size:0.82rem">
+      <option value="20">Q20 Faster</option>
+      <option value="30" selected>Q30 Balanced</option>
+      <option value="45">Q45 Sharper</option>
+    </select>
+    <button id="btnCamMirror" onclick="toggleSecCamMirror()" disabled title="Horizontal mirror">⇄ Mirror</button>
+    <button id="btnCamFlip" onclick="toggleSecCamFlip()" disabled title="Vertical flip">⇅ Flip</button>
+  </div>
+</div>
+
 <!-- Face & Speech -->
 <div class="card">
   <h2><span>Screen Mode, Face &amp; Expressions</span><span id="affectionLabel">Affection: 50%</span></h2>
-  <div class="grid-4" style="margin-bottom:8px" id="modeButtons">
+  <div class="row" style="margin-bottom:8px" id="modeButtons">
     <button data-mode="3" class="active" onclick="setScreenMode(3)">🎄 Xmas Tree</button>
+    <button data-mode="4" onclick="setScreenMode(4)">📷 Security Cam</button>
     <button data-mode="1" onclick="setScreenMode(1)">📊 60Hz Viz</button>
     <button data-mode="0" onclick="setScreenMode(0)">🙂 Face</button>
     <button data-mode="2" onclick="setScreenMode(2)">✨ Combo</button>
@@ -334,7 +427,7 @@
 
 <!-- Firmware Flasher & Download -->
 <div class="card">
-  <h2><span>Firmware Flasher (v0.4.5 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
+  <h2><span>Firmware Flasher (v0.5.0 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
   <div class="row" style="margin-bottom:8px">
     <button id="btnFlashBle" class="primary" onclick="flashViaBleOta()" disabled title="Wireless OTA update over BLE (requires v0.3.2+)">⚡ Flash via BLE OTA</button>
     <button id="btnBootMode" onclick="enterBootloader()" disabled title="Reboot StackChan into Download Mode over USB/BLE">Reboot to Download Mode</button>
@@ -505,6 +598,7 @@ $('btnConnectBle').addEventListener('click', async () => {
       bleTxQueue = [];
       bleRxStash = new Uint8Array(0);
       if (bleMicRunning) stopBleMicDance(false);
+      resetCamViewerState('BLE Disconnected');
       updateConnUi();
       logLine('BLE disconnected.');
     });
@@ -536,8 +630,37 @@ $('btnConnectBle').addEventListener('click', async () => {
             bleOtaAckResolver = null;
             fn({ respType, status, written });
           }
-        } else if (!bleOtaRunning && magic === 0x41 && off + 1 < combined.length && combined[off + 1] === 0x55) {
+        } else if (!bleOtaRunning && magic === 0x56) {
+          // Security Camera BLE Video / Status Packet:
+          // [0x56, 0x4A, frameId, totalLen(u16), offset(u16), chunkLen(u16), payload[chunkLen]]
+          if (off + 1 >= combined.length) break;
+          if (combined[off + 1] !== 0x4A) { off++; continue; }
+          if (off + 9 > combined.length) break;
+          const vdv = new DataView(combined.buffer, combined.byteOffset + off, 9);
+          const frameId  = combined[off + 2];
+          const totalLen = vdv.getUint16(3, true);
+          if (totalLen === 0) {
+            const flags = combined[off + 5];
+            const err16 = vdv.getUint16(6, true);
+            const qual  = combined[off + 8];
+            off += 9;
+            onCamStatusPacket(flags, err16, qual);
+          } else {
+            const pktOff   = vdv.getUint16(5, true);
+            const chunkLen = vdv.getUint16(7, true);
+            if (totalLen <= 65000 && chunkLen > 0 && chunkLen <= 250 && (pktOff + chunkLen) <= totalLen) {
+              if (off + 9 + chunkLen > combined.length) break;
+              const payload = combined.subarray(off + 9, off + 9 + chunkLen);
+              off += 9 + chunkLen;
+              onCamJpegChunk(frameId, totalLen, pktOff, payload);
+            } else {
+              off++;
+            }
+          }
+        } else if (!bleOtaRunning && magic === 0x41) {
           // BLE Mic IMA-ADPCM Audio Frame: [0x41, 0x55, seq(2), pred(2), stepIdx(1), 220 B ADPCM] = 227 bytes
+          if (off + 1 >= combined.length) break;
+          if (combined[off + 1] !== 0x55) { off++; continue; }
           if (off + 227 > combined.length) break;
           const pkt = combined.subarray(off, off + 227);
           off += 227;
@@ -716,6 +839,13 @@ function updateConnUi() {
   $('btnBootMode').disabled = !anyOn;
   $('btnFlashBle').disabled = !bleOn || bleOtaRunning;
   if ($('btnBleMicDance')) $('btnBleMicDance').disabled = !bleOn || bleOtaRunning;
+  const camCtrlDisabled = !anyOn || bleOtaRunning;
+  if ($('btnSecCamMode')) $('btnSecCamMode').disabled = camCtrlDisabled;
+  if ($('btnCamPower'))   $('btnCamPower').disabled   = camCtrlDisabled;
+  if ($('btnCamLeds'))    $('btnCamLeds').disabled    = camCtrlDisabled;
+  if ($('btnCamScreen'))  $('btnCamScreen').disabled  = camCtrlDisabled;
+  if ($('btnCamMirror'))  $('btnCamMirror').disabled  = camCtrlDisabled;
+  if ($('btnCamFlip'))    $('btnCamFlip').disabled    = camCtrlDisabled;
 }
 
 async function enterBootloader() {
@@ -866,11 +996,215 @@ function sendExpr() {
   sendOut(new Uint8Array([0x04, curExpr, curMouth, 0, 0]));
 }
 
+let curScreenMode = 3;
+let secCamPowerOn = true;
+let secCamLedsOn = false;
+let secCamScreenOn = true;
+let secCamMirror = false;
+let secCamFlip = false;
+
+let camRxFrameId = -1;
+let camRxBuf = null;
+let camRxReceived = 0;
+let camPrevBlobUrl = null;
+let camFpsCount = 0;
+let camFpsWindowMs = 0;
+let camLastFps = 0;
+
+function updateSecCamUi() {
+  const inCam = (curScreenMode === 4);
+  const btnMode = $('btnSecCamMode');
+  if (btnMode) {
+    btnMode.textContent = inCam ? '🚪 Exit Security Cam' : '📷 Start Security Cam';
+    btnMode.className = inCam ? 'danger' : 'primary';
+  }
+  const btnPow = $('btnCamPower');
+  if (btnPow) {
+    btnPow.textContent = `📹 Camera: ${secCamPowerOn ? 'ON' : 'OFF'}`;
+    btnPow.className = secCamPowerOn ? 'active' : '';
+  }
+  const btnLeds = $('btnCamLeds');
+  if (btnLeds) {
+    btnLeds.textContent = `💡 LEDs: ${secCamLedsOn ? 'ON' : 'OFF'}`;
+    btnLeds.className = secCamLedsOn ? 'active' : '';
+  }
+  const btnScr = $('btnCamScreen');
+  if (btnScr) {
+    btnScr.textContent = `🖥 Screen: ${secCamScreenOn ? 'ON' : 'Stealth'}`;
+    btnScr.className = secCamScreenOn ? 'active' : '';
+  }
+  if ($('btnCamMirror')) $('btnCamMirror').className = secCamMirror ? 'active' : '';
+  if ($('btnCamFlip'))   $('btnCamFlip').className   = secCamFlip ? 'active' : '';
+
+  const resStr = ($('camResSelect')?.value === '1') ? '320×240' : '160×120';
+  if ($('camMetaPill')) $('camMetaPill').textContent = resStr;
+
+  if (!inCam || !secCamPowerOn) {
+    if ($('camRecDot')) $('camRecDot').className = 'rec-dot';
+    if ($('camLiveLabel')) $('camLiveLabel').textContent = inCam ? 'CAM OFF' : 'STANDBY';
+    if (!inCam) {
+      if ($('camImg')) $('camImg').style.display = 'none';
+      if ($('camPlaceholder')) {
+        $('camPlaceholder').style.display = 'block';
+        $('camPlaceholder').innerHTML = 'Connect BLE and tap <strong>📷 Start Security Cam</strong> to view live video.<br><span style="font-size:0.75rem">Servos stay still unless you pan/tilt above.</span>';
+      }
+      if ($('camStats')) $('camStats').textContent = 'Standby';
+    } else if (!secCamPowerOn) {
+      if ($('camImg')) $('camImg').style.display = 'none';
+      if ($('camPlaceholder')) {
+        $('camPlaceholder').style.display = 'block';
+        $('camPlaceholder').innerHTML = '<strong>Camera is OFF</strong><br><span style="font-size:0.75rem">Tap 📹 Camera: OFF above to turn it back on. LEDs &amp; pan/tilt still work.</span>';
+      }
+      if ($('camStats')) $('camStats').textContent = 'Camera OFF';
+    }
+  }
+}
+
+function resetCamViewerState(label = 'Standby') {
+  camRxFrameId = -1;
+  camRxBuf = null;
+  camRxReceived = 0;
+  camFpsCount = 0;
+  camFpsWindowMs = 0;
+  if ($('camRecDot')) $('camRecDot').className = 'rec-dot';
+  if ($('camLiveLabel')) $('camLiveLabel').textContent = label.toUpperCase();
+  if ($('camStats')) $('camStats').textContent = label;
+}
+
+function sendSecCamConfig() {
+  const res = parseInt($('camResSelect')?.value || '0', 10) ? 1 : 0;
+  const qual = parseInt($('camQualSelect')?.value || '30', 10);
+  const ori = (secCamMirror ? 1 : 0) | (secCamFlip ? 2 : 0);
+  sendOut(new Uint8Array([
+    0x11,
+    secCamPowerOn ? 1 : 0,
+    secCamLedsOn ? 1 : 0,
+    secCamScreenOn ? 1 : 0,
+    res,
+    qual,
+    ori
+  ]));
+  updateSecCamUi();
+}
+
+function toggleSecCamMode() {
+  if (curScreenMode === 4) {
+    setScreenMode(3); // Return to Christmas Tree mode
+  } else {
+    setScreenMode(4);
+  }
+}
+
+function toggleSecCamPower() {
+  secCamPowerOn = !secCamPowerOn;
+  if (curScreenMode !== 4) setScreenMode(4);
+  else sendSecCamConfig();
+}
+
+function toggleSecCamLeds() {
+  secCamLedsOn = !secCamLedsOn;
+  sendSecCamConfig();
+}
+
+function toggleSecCamScreen() {
+  secCamScreenOn = !secCamScreenOn;
+  sendSecCamConfig();
+}
+
+function toggleSecCamMirror() {
+  secCamMirror = !secCamMirror;
+  sendSecCamConfig();
+}
+
+function toggleSecCamFlip() {
+  secCamFlip = !secCamFlip;
+  sendSecCamConfig();
+}
+
+function onCamStatusPacket(flags, err16, qual) {
+  const camRun = !!(flags & 1);
+  const ledsOn = !!(flags & 2);
+  const scrOn  = !!(flags & 4);
+  const isQvga = !!(flags & 8);
+  if (curScreenMode === 4) {
+    if (err16 !== 0) {
+      $('camStats').textContent = `Cam Init Err 0x${err16.toString(16)}`;
+      $('camLiveLabel').textContent = 'CAM ERR';
+      $('camRecDot').className = 'rec-dot';
+      $('camImg').style.display = 'none';
+      $('camPlaceholder').style.display = 'block';
+      $('camPlaceholder').innerHTML = `<strong>Camera init failed (0x${err16.toString(16)})</strong><br><span style="font-size:0.75rem">Toggle Camera OFF/ON to retry.</span>`;
+    } else if (!camRun) {
+      $('camStats').textContent = `Camera OFF · LEDs ${ledsOn ? 'ON' : 'OFF'}`;
+      $('camLiveLabel').textContent = 'CAM OFF';
+      $('camRecDot').className = 'rec-dot';
+    } else {
+      $('camMetaPill').textContent = `${isQvga ? '320×240' : '160×120'} · Q${qual}`;
+    }
+    void scrOn;
+  }
+}
+
+function onCamJpegChunk(frameId, totalLen, pktOff, data) {
+  if (frameId !== camRxFrameId || !camRxBuf || camRxBuf.length !== totalLen) {
+    camRxFrameId = frameId;
+    camRxBuf = new Uint8Array(totalLen);
+    camRxReceived = 0;
+  }
+  camRxBuf.set(data, pktOff);
+  camRxReceived += data.length;
+
+  if (camRxReceived >= totalLen) {
+    const jpg = camRxBuf;
+    camRxBuf = null;
+    camRxReceived = 0;
+    // Basic JPEG SOI (0xFF 0xD8) sanity check before rendering
+    if (jpg.length > 4 && jpg[0] === 0xFF && jpg[1] === 0xD8) {
+      const blob = new Blob([jpg], { type: 'image/jpeg' });
+      const url = URL.createObjectURL(blob);
+      const img = $('camImg');
+      img.src = url;
+      img.style.display = 'block';
+      $('camPlaceholder').style.display = 'none';
+      if (camPrevBlobUrl) URL.revokeObjectURL(camPrevBlobUrl);
+      camPrevBlobUrl = url;
+
+      const now = performance.now();
+      if (!camFpsWindowMs) camFpsWindowMs = now;
+      camFpsCount++;
+      if (now - camFpsWindowMs >= 800) {
+        camLastFps = (camFpsCount * 1000) / (now - camFpsWindowMs);
+        camFpsCount = 0;
+        camFpsWindowMs = now;
+      }
+      const resStr = ($('camResSelect')?.value === '1') ? '320×240' : '160×120';
+      $('camRecDot').className = 'rec-dot live';
+      $('camLiveLabel').textContent = 'LIVE';
+      $('camMetaPill').textContent = `${resStr} · ${(jpg.length / 1024).toFixed(1)} KB`;
+      $('camStats').textContent = `${camLastFps > 0 ? camLastFps.toFixed(1) + ' fps · ' : ''}${(jpg.length / 1024).toFixed(1)} KB`;
+    }
+  }
+}
+
 function setScreenMode(mode) {
+  curScreenMode = mode;
   document.querySelectorAll('#modeButtons button').forEach(b => {
     b.classList.toggle('active', parseInt(b.dataset.mode, 10) === mode);
   });
-  sendOut(new Uint8Array([0x0E, mode]));
+  if (mode === 4) {
+    if (bleMicRunning) stopBleMicDance(false);
+    sendOut(new Uint8Array([0x0E, 4]));
+    sendSecCamConfig();
+    if (secCamPowerOn) {
+      $('camStats').textContent = 'Starting camera...';
+      $('camLiveLabel').textContent = 'STARTING';
+      $('camPlaceholder').innerHTML = 'Starting StackChan camera...';
+    }
+  } else {
+    sendOut(new Uint8Array([0x0E, mode]));
+    resetCamViewerState('Standby');
+  }
+  updateSecCamUi();
 }
 
 function setAudioSrc(src) {
@@ -1648,6 +1982,11 @@ async function flashViaBleOta() {
     return;
   }
   if (bleMicRunning) await stopBleMicDance(true);
+  if (curScreenMode === 4) {
+    // Pause BLE camera video stream before starting BLE OTA so ACKs are unobstructed
+    sendOut(new Uint8Array([0x11, 0, secCamLedsOn ? 1 : 0, 1, 0, 30, 0]));
+    await new Promise(r => setTimeout(r, 250));
+  }
   bleOtaRunning = true;
   bleTxQueue = [];
   updateConnUi();
