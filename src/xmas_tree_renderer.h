@@ -90,6 +90,8 @@ public:
 
     Rgb currentBeatRgb() const { return kPalette[_activeColor & 3]; }
 
+    float starGlow() const { return _starGlow; }
+
     void drawFrame(float lufsDb, float lufsEnergy, float fps,
                    bool bleConnected, bool usbMounted, bool bleAudioStreaming,
                    uint32_t nowMs) {
@@ -141,6 +143,7 @@ private:
     float _twinklePhase = 0.0f;
     float _beatFlash = 0.0f;
     float _starPulse = 0.0f;
+    float _starGlow = 0.0f;
     uint32_t _lastFrameMs = 0;
     uint32_t _lastHudMs = 0;
     uint32_t _lastBeatMs = 0;
@@ -336,9 +339,12 @@ private:
         }
 
         // Glowing Golden Star Topper
-        float starGlow = lufsEnergy * 0.75f + _starPulse * 0.55f;
-        if (starGlow > 1.0f) starGlow = 1.0f;
-        drawStar(s, 100, 20, 12.0f, 5.2f, starGlow);
+        float targetStarGlow = lufsEnergy * 0.75f + _starPulse * 0.55f;
+        if (targetStarGlow > 1.0f) targetStarGlow = 1.0f;
+        _starGlow = (targetStarGlow > _starGlow)
+            ? (_starGlow * 0.55f + targetStarGlow * 0.45f)
+            : (_starGlow * 0.88f + targetStarGlow * 0.12f);
+        drawStar(s, 100, 20, 12.0f, 5.2f, _starGlow);
 
         // Foreground snowflakes drifting in front of tree
         uint16_t snowBright = s.color565(225, 240, 255);

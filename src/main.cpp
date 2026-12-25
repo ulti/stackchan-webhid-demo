@@ -635,31 +635,23 @@ static void updateLeds(uint32_t now) {
     if (now - lastLedMs < 55) return;
     lastLedMs = now;
 
-    // In Christmas Tree mode, sync StackChan's 12 physical RGB body LEDs with the tree lights!
+    // In Christmas Tree mode, keep body LEDs a calm medium-bright green,
+    // smoothly glowing warm golden yellow whenever the star topper shines brightly!
     if (sScreenMode == 3 && sLedEffect != LED_OFF) {
-        float energy = sLufs.energy();
-        if (sXmas.beatChaseActive(now)) {
-            auto c = sXmas.currentBeatRgb();
-            float br = 0.25f + 0.55f * energy;
-            M5StackChan.showRgbColor(
-                static_cast<uint8_t>(c.r * br),
-                static_cast<uint8_t>(c.g * br),
-                static_cast<uint8_t>(c.b * br));
-        } else {
-            // Classic R/G/Y/B twinkling around the 12 LEDs, twinkling faster & brighter with LUFS!
-            float speed = 0.0025f + energy * 0.011f;
-            for (uint8_t i = 0; i < 12; ++i) {
-                const auto& c = XmasTreeRenderer::kPalette[i & 3];
-                float w = 0.5f + 0.5f * sinf(now * speed + i * 1.15f);
-                float br = 0.08f + w * (0.22f + 0.50f * energy);
-                M5StackChan.setRgbColor(
-                    i,
-                    static_cast<uint8_t>(c.r * br),
-                    static_cast<uint8_t>(c.g * br),
-                    static_cast<uint8_t>(c.b * br));
-            }
-            M5StackChan.refreshRgb();
-        }
+        float sg = sXmas.starGlow();
+        float t = (sg - 0.18f) / 0.65f;
+        if (t < 0.0f) t = 0.0f;
+        if (t > 1.0f) t = 1.0f;
+        // Smoothstep curve for gentle, cozy green -> golden-yellow glow
+        t = t * t * (3.0f - 2.0f * t);
+        float breath = 0.90f + 0.10f * sinf(now * 0.0022f);
+        float r = (16.0f  + (205.0f - 16.0f)  * t) * breath;
+        float g = (115.0f + (165.0f - 115.0f) * t) * breath;
+        float b = (30.0f  + (18.0f  - 30.0f)  * t) * breath;
+        M5StackChan.showRgbColor(
+            static_cast<uint8_t>(r),
+            static_cast<uint8_t>(g),
+            static_cast<uint8_t>(b));
         return;
     }
 
@@ -848,11 +840,9 @@ static void handleHidPacket(const OutPacket& pkt) {
             // Notify Christmas Tree beat-chase lights (Red -> Green -> Yellow -> Blue -> Red!)
             sXmas.onBeat(isDownbeat, beatInBar, beatsPerBar, now);
 
-            // Beat-synced LED pulse & happy eyes on downbeat
+            // Beat-synced LED pulse & happy eyes on downbeat (Xmas mode LEDs smoothly follow star glow in updateLeds)
             if (sScreenMode == 3) {
-                auto c = sXmas.currentBeatRgb();
-                sLedR = c.r; sLedG = c.g; sLedB = c.b; sLedEffect = LED_SOLID;
-                M5StackChan.showRgbColor(c.r / 2, c.g / 2, c.b / 2);
+                // Keep LEDs calm green -> warm yellow glow tied to the star topper
             } else if (isDownbeat) {
                 sLedR = 255; sLedG = 60; sLedB = 180; sLedEffect = LED_SOLID;
                 M5StackChan.showRgbColor(255, 60, 180);
@@ -1264,7 +1254,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("Merry Xmas! v0.4.1", 3000);
+    setSpeech("Merry Xmas! v0.4.2", 3000);
 }
 
 void loop() {
