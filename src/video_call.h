@@ -120,7 +120,7 @@ public:
 
     // Core 1: feed an incoming 167-byte 'C','A' phone voice packet into speaker PCM ring
     void onRxAudioPacket(const uint8_t* pkt167) {
-        if (!_active || !_i2sRunning || !pkt167) return;
+        if (!_active || !_i2sRunning || !pkt167 || !_spkRing) return;
         int16_t decoded[kAudioSamples];
         size_t n = ImaAdpcmEncoder::decodePacket(pkt167, kAudioPayloadBytes, decoded);
 
@@ -192,15 +192,21 @@ public:
         M5.Display.setBrightness(200);
         _standbyDirty = true;
 
-        // Allocate PSRAM receive buffer for incoming phone JPEGs
+        // Allocate all large buffers in PSRAM (zero internal DMA DRAM consumed!)
         if (!_rxJpgBuf) {
             _rxJpgBuf = static_cast<uint8_t*>(ps_malloc(kMaxRxJpgBytes));
         }
+        if (!_spkRing) {
+            _spkRing = static_cast<int16_t*>(ps_malloc((kSpkRingMask + 1) * sizeof(int16_t)));
+        }
+        if (!_txAudioRing) {
+            _txAudioRing = static_cast<uint8_t*>(ps_malloc(kTxAudioSlots * kAudioPacketBytes));
+        }
 
-        // Start full-duplex I2S_NUM_1 + AW88298 speaker + ES7210 dual mics BEFORE releasing M5.In_I2C!
-        startFullDuplexAudio();
+        // 2. Configure AW88298 speaker + ES7210 dual mics over M5.In_I2C FIRST (tiny I2C writes, zero DMA allocated yet!)
+        configureAudioCodecsOnI2c();
 
-        // 2. Now start GC0308 camera if enabled (releases M5.In_I2C; I2S DMA keeps running undisturbed!)
+        // 3. Init GC0308 camera BEFORE creating I2S DMA channels so esp_camera gets maximum contiguous internal DMA RAM!
         if (_camEnabled) {
             M5.In_I2C.release();
             delay(15);
@@ -227,6 +233,9 @@ public:
         } else {
             _lastInitErr = ESP_OK;
         }
+
+        // 4. Now start full-duplex I2S_NUM_1 DMA + Core 0 audio task (zero I2C used!)
+        startFullDuplexI2s();
         _lastStatusMs = 0;
     }
 
@@ -239,8 +248,8 @@ public:
         // 1. PRIORITY 1: Flush outgoing 8 kHz IMA-ADPCM mic packets from Core 0 -> BLE
         while (_txAudioRead != _txAudioWrite) {
             uint32_t slot = _txAudioRead % kTxAudioSlots;
-            if (bleConn && _micEnabled) {
-                ble.write(_txAudioRing[slot], kAudioPacketBytes);
+            if (bleConn && _micEnabled && _txAudioRing) {
+                ble.write(_txAudioRing + slot * kAudioPacketBytes, kAudioPacketBytes);
             }
             _txAudioRead = _txAudioRead + 1;
         }
@@ -327,17 +336,7 @@ private:
         M5.In_I2C.writeRegister8(kEs7210Addr, reg, val, 400000);
     }
 
-    void startFullDuplexAudio() {
-        if (_i2sRunning) return;
-
-        // Reset lock-free rings
-        _spkWrite = 0; _spkRead = 0;
-        _txAudioWrite = 0; _txAudioRead = 0;
-        _txAudioSeq = 0;
-        _adpcmEnc.reset();
-        _dcPrevIn = 0.0f; _dcPrevOut = 0.0f;
-        _spkEnv = 0.0f;
-
+    void configureAudioCodecsOnI2c() {
         // 1. Configure AW88298 Speaker Amp @ 8,000 Hz over M5.In_I2C
         M5.In_I2C.bitOn(kAw9523Addr, 0x02, 0x04, 400000); // CoreS3 speaker amp enable
         aw88298Write(0x61, 0x0673); // boost disabled
@@ -383,11 +382,23 @@ private:
         for (const auto& rv : kEs7210Init) {
             es7210Write(rv.r, rv.v);
         }
+    }
 
-        // 3. Create full-duplex I2S_NUM_1 TX (DOUT=13) + RX (DIN=14) channels at 8,000 Hz
+    void startFullDuplexI2s() {
+        if (_i2sRunning || !_spkRing || !_txAudioRing) return;
+
+        // Reset lock-free rings
+        _spkWrite = 0; _spkRead = 0;
+        _txAudioWrite = 0; _txAudioRead = 0;
+        _txAudioSeq = 0;
+        _adpcmEnc.reset();
+        _dcPrevIn = 0.0f; _dcPrevOut = 0.0f;
+        _spkEnv = 0.0f;
+
+        // Create full-duplex I2S_NUM_1 TX (DOUT=13) + RX (DIN=14) channels at 8,000 Hz
         i2s_chan_config_t chanCfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
-        chanCfg.dma_desc_num  = 6;
-        chanCfg.dma_frame_num = 160; // 20 ms per DMA buffer @ 8 kHz
+        chanCfg.dma_desc_num  = 4;
+        chanCfg.dma_frame_num = 160; // 20 ms per DMA buffer @ 8 kHz (compact 5 KB total DMA)
         chanCfg.auto_clear_after_cb = true;
 
         if (i2s_new_channel(&chanCfg, &_i2sTx, &_i2sRx) != ESP_OK) {
@@ -419,7 +430,7 @@ private:
 
         _i2sRunning = true;
         _audioTaskStop = false;
-        xTaskCreatePinnedToCore(audioTaskTrampoline, "vcall_audio", 4096, this, 3, &_audioTask, 0);
+        xTaskCreatePinnedToCore(audioTaskTrampoline, "vcall_audio", 3072, this, 3, &_audioTask, 0);
     }
 
     void stopFullDuplexAudio(bool muteCodecsOnI2c) {
@@ -471,15 +482,25 @@ private:
 
     void audioTaskLoop() {
         constexpr size_t kBlock = 160; // 20 ms @ 8 kHz
-        int16_t txStereo[kBlock * 2];
-        int16_t rxStereo[kBlock * 2];
-        int16_t micFifo[512];
+        // Keep audio task buffers compact in PSRAM so task stack stays tiny (< 1 KB used)
+        int16_t* txStereo = static_cast<int16_t*>(ps_malloc(kBlock * 2 * sizeof(int16_t)));
+        int16_t* rxStereo = static_cast<int16_t*>(ps_malloc(kBlock * 2 * sizeof(int16_t)));
+        int16_t* micFifo  = static_cast<int16_t*>(ps_malloc(512 * sizeof(int16_t)));
         size_t  micFifoLen = 0;
 
+        if (!txStereo || !rxStereo || !micFifo) {
+            if (txStereo) free(txStereo);
+            if (rxStereo) free(rxStereo);
+            if (micFifo)  free(micFifo);
+            _audioTask = nullptr;
+            vTaskDelete(nullptr);
+            return;
+        }
+
         // Pre-prime 1 silent TX block (20 ms) so TX DMA stays 1 buffer ahead of RX with zero underrun
-        memset(txStereo, 0, sizeof(txStereo));
+        memset(txStereo, 0, kBlock * 2 * sizeof(int16_t));
         size_t preW = 0;
-        i2s_channel_write(_i2sTx, txStereo, sizeof(txStereo), &preW, pdMS_TO_TICKS(25));
+        i2s_channel_write(_i2sTx, txStereo, kBlock * 2 * sizeof(int16_t), &preW, pdMS_TO_TICKS(25));
 
         while (!_audioTaskStop && _i2sRunning) {
             // 1. Pull up to 160 mono samples from incoming phone audio ring -> stereo I2S TX
@@ -489,7 +510,7 @@ private:
             uint32_t w = _spkWrite;
             for (size_t i = 0; i < kBlock; ++i) {
                 int16_t s = 0;
-                if (r != w) {
+                if (r != w && _spkRing) {
                     int32_t v = static_cast<int32_t>(lroundf(_spkRing[r & kSpkRingMask] * volGain));
                     if (v > 32767) v = 32767;
                     else if (v < -32768) v = -32768;
@@ -509,11 +530,11 @@ private:
                                          : (0.12f * spkRms + 0.88f * _spkEnv);
 
             size_t bytesWritten = 0;
-            i2s_channel_write(_i2sTx, txStereo, sizeof(txStereo), &bytesWritten, pdMS_TO_TICKS(35));
+            i2s_channel_write(_i2sTx, txStereo, kBlock * 2 * sizeof(int16_t), &bytesWritten, pdMS_TO_TICKS(35));
 
             // 2. Simultaneously read 160 stereo frames from ES7210 dual mics -> encode 8 kHz ADPCM
             size_t bytesRead = 0;
-            if (i2s_channel_read(_i2sRx, rxStereo, sizeof(rxStereo), &bytesRead, pdMS_TO_TICKS(35)) == ESP_OK && bytesRead >= 4) {
+            if (i2s_channel_read(_i2sRx, rxStereo, kBlock * 2 * sizeof(int16_t), &bytesRead, pdMS_TO_TICKS(35)) == ESP_OK && bytesRead >= 4) {
                 size_t frames = bytesRead / 4;
                 // Gentle echo ducking when StackChan speaker is playing loud phone audio
                 float duckGain = 1.0f;
@@ -541,10 +562,10 @@ private:
                 }
 
                 while (micFifoLen >= kAudioSamples) {
-                    if (_micEnabled && (_txAudioWrite - _txAudioRead) < (kTxAudioSlots - 1)) {
+                    if (_micEnabled && _txAudioRing && (_txAudioWrite - _txAudioRead) < (kTxAudioSlots - 1)) {
                         uint32_t slot = _txAudioWrite % kTxAudioSlots;
                         _adpcmEnc.encodeCustomPacket(kAudioMagic0, kAudioMagic1, micFifo, kAudioPayloadBytes,
-                                                     _txAudioSeq++, _txAudioRing[slot]);
+                                                     _txAudioSeq++, _txAudioRing + slot * kAudioPacketBytes);
                         _txAudioWrite = _txAudioWrite + 1;
                     }
                     size_t rem = micFifoLen - kAudioSamples;
@@ -554,6 +575,9 @@ private:
             }
         }
 
+        free(txStereo);
+        free(rxStereo);
+        free(micFifo);
         _audioTask = nullptr;
         vTaskDelete(nullptr);
     }
@@ -685,7 +709,7 @@ private:
     bool      _camEnabled = true;
     volatile bool _micEnabled = true;
     volatile uint8_t _spkVolPct = 75;
-    bool      _ledsEnabled = true;
+    bool      _ledsEnabled = false;
     uint8_t   _quality = 24;
     uint8_t   _orientFlags = 0;
     uint8_t   _expMode = 0;
@@ -705,13 +729,13 @@ private:
     TaskHandle_t      _audioTask = nullptr;
     volatile bool     _audioTaskStop = false;
 
-    // Lock-free incoming speaker PCM ring (Core 1 writes, Core 0 reads)
-    int16_t           _spkRing[kSpkRingMask + 1] = {};
+    // Lock-free incoming speaker PCM ring in PSRAM (Core 1 writes, Core 0 reads)
+    int16_t*          _spkRing = nullptr;
     volatile uint32_t _spkWrite = 0;
     volatile uint32_t _spkRead  = 0;
 
-    // Lock-free outgoing mic ADPCM ring (Core 0 writes, Core 1 reads & sends over BLE)
-    uint8_t           _txAudioRing[kTxAudioSlots][kAudioPacketBytes] = {};
+    // Lock-free outgoing mic ADPCM ring in PSRAM (Core 0 writes, Core 1 reads & sends over BLE)
+    uint8_t*          _txAudioRing = nullptr;
     volatile uint32_t _txAudioWrite = 0;
     volatile uint32_t _txAudioRead  = 0;
     uint16_t          _txAudioSeq = 0;
