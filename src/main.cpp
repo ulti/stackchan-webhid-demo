@@ -111,8 +111,11 @@ public:
 static StackChanWebHID sWebHid;
 static USBVendor sVendor;
 static USBAudioCard sAudio(48000, UAC_BPS_16, UAC_SPK_STEREO, UAC_MIC_NONE);
-static BLEStream sBleSerial(8192);
+static BLEStream sBleSerial(24576);
 static BleOtaReceiver sBleOta;
+static volatile bool     sBleBoostPending = false;
+static volatile uint16_t sBlePeerHandle = 0;
+static volatile uint32_t sBleConnectMs = 0;
 static AudioSpectrum256 sSpectrum;
 static StackChanVisualizer sViz;
 static uint8_t sScreenMode = 1; // 0=Face, 1=60Hz 3D Accel+Spectrum Viz, 2=Combo
@@ -1145,8 +1148,14 @@ void setup() {
     sAudio.begin();
     sUsbBeginOk = USB.begin();
 
-    // Start BLE Nordic UART Service (NUS) for wireless Web Bluetooth control + BLE OTA
+    // Start BLE Nordic UART Service (NUS) for wireless Web Bluetooth control + Turbo BLE OTA
     sBleSerial.begin("StackChan BLE");
+    BLE.setMTU(517);
+    sBleSerial.onConnect([](const BLEConnInfo& info) {
+        sBlePeerHandle = info.getHandle();
+        sBleConnectMs = millis();
+        sBleBoostPending = true;
+    });
     sBleOta.begin(M5StackChan.Display(), sBleSerial);
 
     sSpectrum.begin();
@@ -1163,21 +1172,33 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan Mic v0.3.7", 3000);
+    setSpeech("StackChan Mic v0.3.8", 3000);
 }
 
 void loop() {
     uint32_t now = millis();
     uint32_t nowUs = micros();
 
-    // Fast dedicated path during BLE OTA so flash writes & BLE RX run at full speed
+    // Upgrade new BLE links to BLE 5.0 2M PHY + DLE 251 + fast 7.5-15ms interval (from Core 1)
+    if (sBleBoostPending && sBleSerial.isConnected() && (now - sBleConnectMs >= 150)) {
+        sBleBoostPending = false;
+        BLEServer srv = BLE.createServer();
+        uint16_t h = sBlePeerHandle;
+        srv.setPhy(h, BLEPhy::PHY_2M, BLEPhy::PHY_2M);
+        srv.setDataLen(h, 251, 2120);
+        srv.updateConnParams(h, BLEConnParams{6, 12, 0, 400});
+    }
+
+    // Fast dedicated path during BLE OTA so PSRAM/flash writes & BLE RX run at full radio speed
     pollBleSerial(now);
     manageAudioModeCore1(now);
     if (sBleOta.active()) {
         if (sBleOta.tick(now) && sScreenMode == 1) {
             sViz.enterVisualizerMode();
         }
-        vTaskDelay(1);
+        if (sBleSerial.available() == 0) {
+            vTaskDelay(1);
+        }
         return;
     }
 

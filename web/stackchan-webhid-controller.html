@@ -176,7 +176,7 @@
 <body>
 
 <header>
-  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.3.7</span></h1>
+  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.3.8</span></h1>
   <div class="row">
     <button id="btnConnectBle" class="primary">Connect BLE</button>
     <button id="btnConnectUsb">WebUSB</button>
@@ -332,7 +332,7 @@
 
 <!-- Firmware Flasher & Download -->
 <div class="card">
-  <h2><span>Firmware Flasher (v0.3.7 · BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
+  <h2><span>Firmware Flasher (v0.3.8 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
   <div class="row" style="margin-bottom:8px">
     <button id="btnFlashBle" class="primary" onclick="flashViaBleOta()" disabled title="Wireless OTA update over BLE (requires v0.3.2+)">⚡ Flash via BLE OTA</button>
     <button id="btnBootMode" onclick="enterBootloader()" disabled title="Reboot StackChan into Download Mode over USB/BLE">Reboot to Download Mode</button>
@@ -1504,53 +1504,120 @@ async function flashViaBleOta() {
       throw new Error('Selected file is not a valid ESP32 app .bin (expected 0xE9 header; use the *-ota.bin / firmware.bin file, not factory.bin).');
     }
 
-    const total = fwBytes.length;
-    const crc = calcCrc32(fwBytes);
+    const rawTotal = fwBytes.length;
+    const rawCrc = calcCrc32(fwBytes);
     bleRxStash = new Uint8Array(0);
-    flashLog(`Image: ${(total / 1024).toFixed(1)} KB | CRC32: 0x${crc.toString(16).padStart(8, '0')}\nSending OTA_BEGIN...\n`, true);
+    flashLog(`Image: ${(rawTotal / 1024).toFixed(1)} KB | CRC32: 0x${rawCrc.toString(16).padStart(8, '0')}\n`, true);
 
-    // 1. OTA_BEGIN
-    const beginPkt = new Uint8Array(10);
-    beginPkt[0] = 0x4F; beginPkt[1] = 0x01;
-    const bdv = new DataView(beginPkt.buffer);
-    bdv.setUint32(2, total, true);
-    bdv.setUint32(6, crc, true);
+    // 1. Try Turbo Zlib-in-PSRAM OTA (0x06, v0.3.8+); fall back cleanly to raw OTA (0x01) on older firmware
+    let txBytes = fwBytes;
+    let windowBudget = 5760; // Safe under 8 KB RX ring on v0.3.5-0.3.7
+    let useZlib = false;
 
-    let ackP = waitBleOtaAck(8000);
-    await bleWriteRaw(beginPkt, true);
-    const beginAck = await ackP;
-    if (beginAck.respType !== 0x81 || beginAck.status !== 0) {
-      throw new Error(`OTA_BEGIN rejected (status=${beginAck.status})`);
+    if (typeof CompressionStream !== 'undefined') {
+      try {
+        const cs = new CompressionStream('deflate');
+        const writer = cs.writable.getWriter();
+        writer.write(fwBytes);
+        writer.close();
+        const compBuf = await new Response(cs.readable).arrayBuffer();
+        const compBytes = new Uint8Array(compBuf);
+        flashLog(`Compressed with zlib: ${(rawTotal / 1024).toFixed(1)} KB → ${(compBytes.length / 1024).toFixed(1)} KB (${Math.round(compBytes.length * 100 / rawTotal)}%)...\nTrying Turbo BLE OTA (0x06)...\n`, true);
+
+        const zBegin = new Uint8Array(14);
+        zBegin[0] = 0x4F; zBegin[1] = 0x06;
+        const zdv = new DataView(zBegin.buffer);
+        zdv.setUint32(2, rawTotal, true);
+        zdv.setUint32(6, rawCrc, true);
+        zdv.setUint32(10, compBytes.length, true);
+
+        let ackP = waitBleOtaAck(1500);
+        await bleWriteRaw(zBegin, true);
+        const zAck = await ackP;
+        if (zAck.respType === 0x86 && zAck.status === 0) {
+          useZlib = true;
+          txBytes = compBytes;
+          windowBudget = Math.max(4096, Math.min(16384, zAck.written || 14000));
+          flashLog(`Turbo BLE OTA accepted! (zlib + PSRAM, window=${windowBudget} B)\n`, true);
+        }
+      } catch (_) {
+        flashLog('Device is pre-v0.3.8 — using fast uncompressed BLE OTA...\n', true);
+      }
     }
-    flashLog('OTA_BEGIN accepted! Streaming chunks over BLE...\n', true);
 
-    // 2. Stream 180-byte chunks with flow-control SYNC ACK every 8 chunks (~1.44 KB)
-    const CHUNK = 180;
-    const WINDOW = 8;
+    if (!useZlib) {
+      const beginPkt = new Uint8Array(10);
+      beginPkt[0] = 0x4F; beginPkt[1] = 0x01;
+      const bdv = new DataView(beginPkt.buffer);
+      bdv.setUint32(2, rawTotal, true);
+      bdv.setUint32(6, rawCrc, true);
+
+      let ackP = waitBleOtaAck(8000);
+      await bleWriteRaw(beginPkt, true);
+      const beginAck = await ackP;
+      if (beginAck.respType !== 0x81 || beginAck.status !== 0) {
+        throw new Error(`OTA_BEGIN rejected (status=${beginAck.status})`);
+      }
+      flashLog('OTA_BEGIN accepted! Streaming fast 480 B chunks over BLE...\n', true);
+    }
+
+    // 2. Stream large chunks (auto-probe 480 B -> 240 B -> 180 B for phone MTU) with zero artificial sleep
+    const total = txBytes.length;
+    let chunkSize = 480;
     let seq = 0;
     let offset = 0;
-    let inWindow = 0;
+    let sinceSync = 0;
     const t0 = performance.now();
 
     while (offset < total) {
-      const len = Math.min(CHUNK, total - offset);
+      const len = Math.min(chunkSize, total - offset);
       const pkt = new Uint8Array(6 + len);
       pkt[0] = 0x4F; pkt[1] = 0x02;
       pkt[2] = seq & 0xFF; pkt[3] = (seq >> 8) & 0xFF;
       pkt[4] = len & 0xFF; pkt[5] = (len >> 8) & 0xFF;
-      pkt.set(fwBytes.subarray(offset, offset + len), 6);
+      pkt.set(txBytes.subarray(offset, offset + len), 6);
 
-      await bleWriteRaw(pkt, false);
-      offset += len;
-      seq++;
-      inWindow++;
+      // Auto-step down chunk size only on first write if phone MTU < 490
+      if (seq === 0 && bleRxChar.writeValueWithoutResponse) {
+        let sent = false;
+        for (const trySize of [480, 240, 180]) {
+          if (trySize > total - offset && trySize !== 480) continue;
+          const tryLen = Math.min(trySize, total - offset);
+          const tryPkt = new Uint8Array(6 + tryLen);
+          tryPkt[0] = 0x4F; tryPkt[1] = 0x02;
+          tryPkt[2] = 0; tryPkt[3] = 0;
+          tryPkt[4] = tryLen & 0xFF; tryPkt[5] = (tryLen >> 8) & 0xFF;
+          tryPkt.set(txBytes.subarray(0, tryLen), 6);
+          try {
+            await bleRxChar.writeValueWithoutResponse(tryPkt);
+            chunkSize = trySize;
+            offset += tryLen;
+            sinceSync += tryLen;
+            seq++;
+            sent = true;
+            flashLog(`BLE chunk size: ${chunkSize} B/pkt\n`, true);
+            break;
+          } catch (_) {}
+        }
+        if (!sent) {
+          await bleWriteRaw(pkt, false);
+          offset += len;
+          sinceSync += len;
+          seq++;
+        }
+      } else {
+        await bleWriteRaw(pkt, false);
+        offset += len;
+        sinceSync += len;
+        seq++;
+      }
 
-      if (inWindow >= WINDOW || offset >= total) {
-        inWindow = 0;
+      if (sinceSync >= windowBudget || offset >= total) {
+        sinceSync = 0;
         const syncPkt = new Uint8Array(6);
         syncPkt[0] = 0x4F; syncPkt[1] = 0x03;
         new DataView(syncPkt.buffer).setUint32(2, offset, true);
-        ackP = waitBleOtaAck(8000);
+        const ackP = waitBleOtaAck(8000);
         await bleWriteRaw(syncPkt, true);
         const syncAck = await ackP;
         if (syncAck.respType !== 0x82 || syncAck.status !== 0 || syncAck.written !== offset) {
@@ -1561,19 +1628,17 @@ async function flashViaBleOta() {
         const kbps = (offset / 1024 / elapsedSec).toFixed(1);
         $('flashBar').style.width = pct + '%';
         $('flashStatus').textContent = `BLE OTA ${pct}% (${kbps} KB/s)`;
-      } else {
-        await new Promise(r => setTimeout(r, 4));
       }
     }
 
-    // 3. OTA_END (verify CRC32 + commit partition + reboot)
-    flashLog('Verifying CRC32 & committing OTA partition...\n', true);
+    // 3. OTA_END (decompress in PSRAM + verify CRC32 + write flash + reboot)
+    flashLog(useZlib ? 'Decompressing in PSRAM, verifying CRC32 & writing flash (~2s)...\n' : 'Verifying CRC32 & committing OTA partition...\n', true);
     const endPkt = new Uint8Array(6);
     endPkt[0] = 0x4F; endPkt[1] = 0x04;
-    new DataView(endPkt.buffer).setUint32(2, crc, true);
-    ackP = waitBleOtaAck(10000);
+    new DataView(endPkt.buffer).setUint32(2, rawCrc, true);
+    const endAckP = waitBleOtaAck(20000);
     await bleWriteRaw(endPkt, true);
-    const endAck = await ackP;
+    const endAck = await endAckP;
     if (endAck.respType !== 0x83 || endAck.status !== 0) {
       throw new Error(`OTA_END failed (status=${endAck.status})`);
     }
