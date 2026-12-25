@@ -183,18 +183,68 @@
     align-items: center;
     justify-content: center;
     margin-bottom: 10px;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: grab;
+  }
+  #camStage.joy-active {
+    cursor: grabbing;
+    border-color: var(--accent);
   }
   #camImg {
     width: 100%;
     height: 100%;
     object-fit: contain;
     display: none;
+    pointer-events: none;
   }
   #camPlaceholder {
     text-align: center;
     color: var(--muted);
     font-size: 0.86rem;
     padding: 16px;
+    pointer-events: none;
+  }
+  #camJoyOverlay {
+    position: absolute;
+    width: 104px;
+    height: 104px;
+    border-radius: 50%;
+    border: 2px solid rgba(76, 201, 240, 0.75);
+    background: radial-gradient(circle, rgba(76, 201, 240, 0.14) 0%, rgba(10, 16, 28, 0.45) 100%);
+    box-shadow: 0 0 18px rgba(76, 201, 240, 0.25);
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    display: none;
+    z-index: 4;
+  }
+  #camJoyOverlay::before,
+  #camJoyOverlay::after {
+    content: '';
+    position: absolute;
+    background: rgba(76, 201, 240, 0.28);
+  }
+  #camJoyOverlay::before {
+    left: 50%; top: 12px; bottom: 12px; width: 1px;
+    transform: translateX(-50%);
+  }
+  #camJoyOverlay::after {
+    top: 50%; left: 12px; right: 12px; height: 1px;
+    transform: translateY(-50%);
+  }
+  #camJoyKnob {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #a8eeff, var(--accent) 60%, #1c78a8);
+    border: 2px solid rgba(255, 255, 255, 0.85);
+    box-shadow: 0 0 14px rgba(76, 201, 240, 0.75);
+    transform: translate(-50%, -50%);
+    pointer-events: none;
   }
   #camOverlay {
     position: absolute;
@@ -233,7 +283,7 @@
 <body>
 
 <header>
-  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.5.1</span></h1>
+  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.5.2</span></h1>
   <div class="row">
     <button id="btnConnectBle" class="primary">Connect BLE</button>
     <button id="btnConnectUsb">WebUSB</button>
@@ -272,7 +322,8 @@
   </h2>
   <div id="camStage">
     <img id="camImg" alt="StackChan Security Camera Stream" />
-    <div id="camPlaceholder">Connect BLE and tap <strong>📷 Start Security Cam</strong> to view live video.<br><span style="font-size:0.75rem">Servos stay still unless you pan/tilt above.</span></div>
+    <div id="camPlaceholder">Connect BLE and tap <strong>📷 Start Security Cam</strong> to view live video.<br><span style="font-size:0.75rem">Touch &amp; drag directly on the video to pan/tilt.</span></div>
+    <div id="camJoyOverlay"><div id="camJoyKnob"></div></div>
     <div id="camOverlay">
       <span class="cam-pill"><span class="rec-dot" id="camRecDot"></span><span id="camLiveLabel">STANDBY</span></span>
       <span class="cam-pill" id="camMetaPill">160×120</span>
@@ -432,7 +483,7 @@
 
 <!-- Firmware Flasher & Download -->
 <div class="card">
-  <h2><span>Firmware Flasher (v0.5.1 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
+  <h2><span>Firmware Flasher (v0.5.2 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
   <div class="row" style="margin-bottom:8px">
     <button id="btnFlashBle" class="primary" onclick="flashViaBleOta()" disabled title="Wireless OTA update over BLE (requires v0.3.2+)">⚡ Flash via BLE OTA</button>
     <button id="btnBootMode" onclick="enterBootloader()" disabled title="Reboot StackChan into Download Mode over USB/BLE">Reboot to Download Mode</button>
@@ -603,6 +654,7 @@ $('btnConnectBle').addEventListener('click', async () => {
       bleTxQueue = [];
       bleRxStash = new Uint8Array(0);
       if (bleMicRunning) stopBleMicDance(false);
+      if (typeof stopCamJoystick === 'function') stopCamJoystick();
       resetCamViewerState('BLE Disconnected');
       updateConnUi();
       logLine('BLE disconnected.');
@@ -957,6 +1009,113 @@ function handlePadPointer(e) {
 pad.addEventListener('pointerdown', e => { dragging = true; pad.setPointerCapture(e.pointerId); handlePadPointer(e); });
 pad.addEventListener('pointermove', e => { if (dragging) handlePadPointer(e); });
 pad.addEventListener('pointerup',   () => { dragging = false; });
+
+// Floating Relative Joystick directly on the Security Camera View (#camStage)
+const camStage = $('camStage');
+const camJoyOverlay = $('camJoyOverlay');
+const camJoyKnob = $('camJoyKnob');
+const CAM_JOY_MAX_R = 42;
+let camJoyPointerId = null;
+let camJoyOriginX = 0;
+let camJoyOriginY = 0;
+let camJoyVx = 0;
+let camJoyVy = 0;
+let camJoyLastSend = 0;
+let camJoyTimer = null;
+
+function sendJoyVel(vx, vy) {
+  const pkt = new Uint8Array(3);
+  pkt[0] = 0x12; // CMD_JOY_VEL
+  pkt[1] = vx & 0xFF;
+  pkt[2] = vy & 0xFF;
+  sendOut(pkt);
+}
+
+function updateCamJoystickFromEvent(e) {
+  const r = camStage.getBoundingClientRect();
+  const px = e.clientX - r.left;
+  const py = e.clientY - r.top;
+  let dx = px - camJoyOriginX;
+  let dy = py - camJoyOriginY;
+  const dist = Math.hypot(dx, dy);
+  if (dist > CAM_JOY_MAX_R) {
+    const s = CAM_JOY_MAX_R / dist;
+    dx *= s;
+    dy *= s;
+  }
+  camJoyKnob.style.left = `${52 + dx}px`;
+  camJoyKnob.style.top  = `${52 + dy}px`;
+
+  // Normalize to -1..1 with a gentle 12% deadzone
+  let nx = dx / CAM_JOY_MAX_R;
+  let ny = -dy / CAM_JOY_MAX_R; // Up = +1, Down = -1
+  const mag = Math.hypot(nx, ny);
+  if (mag < 0.12) {
+    nx = 0; ny = 0;
+  } else {
+    const scaled = (mag - 0.12) / 0.88;
+    nx = (nx / mag) * scaled;
+    ny = (ny / mag) * scaled;
+  }
+
+  // Camera POV: drag left -> +yaw (pan left), drag right -> -yaw (pan right);
+  // auto-invert if user toggled Mirror or Flip so dragging always matches the video!
+  const yawSign = secCamMirror ? 1 : -1;
+  const pitchSign = secCamFlip ? -1 : 1;
+  camJoyVx = Math.max(-100, Math.min(100, Math.round(nx * 100 * yawSign)));
+  camJoyVy = Math.max(-100, Math.min(100, Math.round(ny * 100 * pitchSign)));
+
+  const now = performance.now();
+  if (now - camJoyLastSend >= 45) {
+    camJoyLastSend = now;
+    sendJoyVel(camJoyVx, camJoyVy);
+  }
+}
+
+function stopCamJoystick() {
+  if (camJoyPointerId === null) return;
+  camJoyPointerId = null;
+  if (camJoyTimer) { clearInterval(camJoyTimer); camJoyTimer = null; }
+  camJoyOverlay.style.display = 'none';
+  camStage.classList.remove('joy-active');
+  camJoyVx = 0;
+  camJoyVy = 0;
+  sendJoyVel(0, 0);
+}
+
+camStage.addEventListener('pointerdown', (e) => {
+  if (!isConnected()) return;
+  camJoyPointerId = e.pointerId;
+  camStage.setPointerCapture(e.pointerId);
+  const r = camStage.getBoundingClientRect();
+  camJoyOriginX = e.clientX - r.left;
+  camJoyOriginY = e.clientY - r.top;
+  camJoyOverlay.style.left = `${camJoyOriginX}px`;
+  camJoyOverlay.style.top  = `${camJoyOriginY}px`;
+  camJoyKnob.style.left = '52px';
+  camJoyKnob.style.top  = '52px';
+  camJoyOverlay.style.display = 'block';
+  camStage.classList.add('joy-active');
+  camJoyVx = 0;
+  camJoyVy = 0;
+  camJoyLastSend = 0;
+  updateCamJoystickFromEvent(e);
+  if (camJoyTimer) clearInterval(camJoyTimer);
+  camJoyTimer = setInterval(() => {
+    if (camJoyPointerId !== null && (camJoyVx !== 0 || camJoyVy !== 0)) {
+      sendJoyVel(camJoyVx, camJoyVy);
+    }
+  }, 110);
+});
+
+camStage.addEventListener('pointermove', (e) => {
+  if (e.pointerId === camJoyPointerId) {
+    updateCamJoystickFromEvent(e);
+  }
+});
+camStage.addEventListener('pointerup', (e) => { if (e.pointerId === camJoyPointerId) stopCamJoystick(); });
+camStage.addEventListener('pointercancel', (e) => { if (e.pointerId === camJoyPointerId) stopCamJoystick(); });
+camStage.addEventListener('lostpointercapture', () => stopCamJoystick());
 
 function goHome() {
   puck.style.left = '50%';

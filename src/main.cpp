@@ -494,6 +494,15 @@ static uint8_t  sAnimCount = 0;
 static uint8_t  sAnimIdx = 0;
 static uint32_t sNextAnimMs = 0;
 
+// Smooth relative joystick head velocity controller (CMD_JOY_VEL)
+static int8_t   sJoyVx = 0;
+static int8_t   sJoyVy = 0;
+static bool     sJoyActive = false;
+static uint32_t sJoyLastCmdMs = 0;
+static uint32_t sJoyLastTickMs = 0;
+static float    sJoyYaw = 0.0f;
+static float    sJoyPitch = 220.0f;
+
 // Cached sensor readings
 static uint16_t sProxRaw = 0;
 static int16_t  sAxMg = 0, sAyMg = 0, sAzMg = 1000;
@@ -617,6 +626,42 @@ static void updateAnimation(uint32_t now) {
     }
 }
 
+static void updateJoystick(uint32_t now) {
+    if (!sJoyActive) return;
+
+    // Safety deadman: stop immediately if joystick heartbeat times out (e.g. dropped BLE packet)
+    if (now - sJoyLastCmdMs > 380) {
+        sJoyActive = false;
+        sJoyVx = 0;
+        sJoyVy = 0;
+        M5StackChan.Motion.move(static_cast<int16_t>(lroundf(sJoyYaw)),
+                                static_cast<int16_t>(lroundf(sJoyPitch)), 480);
+        return;
+    }
+
+    if (now - sJoyLastTickMs < 25) return;
+    float dt = static_cast<float>(now - sJoyLastTickMs) * 0.001f;
+    if (dt > 0.08f) dt = 0.08f;
+    sJoyLastTickMs = now;
+
+    // Smooth response curve: fine precision near center, brisk pan at full deflection
+    auto curve = [](int8_t v) -> float {
+        float x = static_cast<float>(v) * 0.01f;
+        float ax = fabsf(x);
+        float y = ax * (0.25f + 0.75f * ax);
+        return (x < 0.0f) ? -y : y;
+    };
+
+    float yawRate   = curve(sJoyVx) * 650.0f; // up to 65 deg/s (0.1 deg units)
+    float pitchRate = curve(sJoyVy) * 420.0f; // up to 42 deg/s (0.1 deg units)
+
+    sJoyYaw   = constrain(sJoyYaw + yawRate * dt, -1280.0f, 1280.0f);
+    sJoyPitch = constrain(sJoyPitch + pitchRate * dt, 50.0f, 850.0f);
+
+    M5StackChan.Motion.move(static_cast<int16_t>(lroundf(sJoyYaw)),
+                            static_cast<int16_t>(lroundf(sJoyPitch)), 520);
+}
+
 static void hsvToRgb(uint8_t h, uint8_t s, uint8_t v, uint8_t& r, uint8_t& g, uint8_t& b) {
     uint8_t region = h / 43;
     uint8_t rem = (h - region * 43) * 6;
@@ -704,12 +749,14 @@ static void handleHidPacket(const OutPacket& pkt) {
             int16_t pitch = constrain(read_i16(d + 3), 50, 850); // Safe 5..85 deg
             uint16_t spd  = constrain(read_u16(d + 5), 50, 1000);
             sAnimCount = 0;
+            sJoyActive = false; sJoyVx = 0; sJoyVy = 0;
             M5StackChan.Motion.move(yaw, pitch, spd);
             break;
         }
         case CMD_ROTATE_YAW: {
             int16_t vel = constrain(read_i16(d + 1), -1000, 1000);
             sAnimCount = 0;
+            sJoyActive = false; sJoyVx = 0; sJoyVy = 0;
             if (vel == 0) {
                 M5StackChan.Motion.stop();
             } else {
@@ -720,6 +767,7 @@ static void handleHidPacket(const OutPacket& pkt) {
         case CMD_GO_HOME: {
             uint16_t spd = constrain(read_u16(d + 1), 50, 1000);
             sAnimCount = 0;
+            sJoyActive = false; sJoyVx = 0; sJoyVy = 0;
             M5StackChan.Motion.goHome(spd);
             break;
         }
@@ -914,6 +962,31 @@ static void handleHidPacket(const OutPacket& pkt) {
             uint8_t ori   = d[6];
             sLedEffect = ledsOn ? LED_SOLID : LED_OFF;
             sSecCam.configure(camOn, ledsOn, screenOn, res, qual, ori);
+            break;
+        }
+        case CMD_JOY_VEL: {
+            int8_t vx = constrain(static_cast<int8_t>(d[1]), -100, 100);
+            int8_t vy = constrain(static_cast<int8_t>(d[2]), -100, 100);
+            sAnimCount = 0;
+            if (vx == 0 && vy == 0) {
+                if (sJoyActive) {
+                    sJoyActive = false;
+                    sJoyVx = 0;
+                    sJoyVy = 0;
+                    M5StackChan.Motion.move(static_cast<int16_t>(lroundf(sJoyYaw)),
+                                            static_cast<int16_t>(lroundf(sJoyPitch)), 480);
+                }
+            } else {
+                if (!sJoyActive) {
+                    sJoyYaw   = constrain(static_cast<float>(M5StackChan.Motion.getCurrentXAngle()), -1280.0f, 1280.0f);
+                    sJoyPitch = constrain(static_cast<float>(M5StackChan.Motion.getCurrentYAngle()), 50.0f, 850.0f);
+                    sJoyLastTickMs = now;
+                }
+                sJoyVx = vx;
+                sJoyVy = vy;
+                sJoyLastCmdMs = now;
+                sJoyActive = true;
+            }
             break;
         }
         case CMD_ENTER_BOOT: {
@@ -1301,7 +1374,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan Cam v0.5.1", 3000);
+    setSpeech("StackChan Cam v0.5.2", 3000);
 }
 
 void loop() {
@@ -1348,8 +1421,9 @@ void loop() {
     // Re-sync immediately if a BLE/USB command just toggled Security Camera, LEDs, or exited mode 4
     sSecCam.syncHardware(!sMicActive && !sSpkActive);
 
-    // Dedicated Security Camera Mode loop: manual pan/tilt only, live BLE JPEG video stream
+    // Dedicated Security Camera Mode loop: manual pan/tilt & joystick only, live BLE JPEG video stream
     if (sScreenMode == 4) {
+        updateJoystick(now);
         sSecCam.tick(sBleSerial, now);
         sendHidTelemetry(now);
         vTaskDelay(1);
@@ -1367,6 +1441,7 @@ void loop() {
     updatePetBehaviors(now);
     updateAudio(now);
     updateAnimation(now);
+    updateJoystick(now);
     updateLeds(now);
 
     // Frame-paced rendering: 60 Hz (16667 us) in Viz/Xmas Modes, ~30 Hz in Face/Combo Mode
