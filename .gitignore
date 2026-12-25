@@ -2,6 +2,7 @@
 .vscode/
 *.bin
 !docs/*.bin
+!docs/models/*.bin
 *.elf
 *.map
 .DS_Store
