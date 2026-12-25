@@ -176,7 +176,7 @@
 <body>
 
 <header>
-  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.3.8</span></h1>
+  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.3.9</span></h1>
   <div class="row">
     <button id="btnConnectBle" class="primary">Connect BLE</button>
     <button id="btnConnectUsb">WebUSB</button>
@@ -267,10 +267,10 @@
   </div>
 </div>
 
-<!-- Beat This! AI Dance Studio -->
+<!-- Beat This! Live Zero AI Dance Studio -->
 <div class="card">
   <h2>
-    <span>🎵 Beat This! AI Dance (ONNX)</span>
+    <span>🎵 Beat This! Live Zero (Causal Streaming)</span>
     <span id="beatBpm">BPM: —</span>
   </h2>
   <div class="row" style="margin-bottom:8px;justify-content:space-between">
@@ -279,7 +279,7 @@
       <span class="dot" id="bd1" style="width:14px;height:14px"></span>
       <span class="dot" id="bd2" style="width:14px;height:14px"></span>
       <span class="dot" id="bd3" style="width:14px;height:14px"></span>
-      <span id="beatModelStatus" style="font-size:0.78rem;color:var(--muted)">Model not loaded</span>
+      <span id="beatModelStatus" style="font-size:0.78rem;color:var(--muted)">Live Zero not loaded</span>
     </div>
     <select id="danceStyle" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:5px 8px;font-size:0.82rem">
       <option value="1" selected>Measure Sweep</option>
@@ -288,18 +288,19 @@
     </select>
   </div>
   <div class="row" style="margin-bottom:8px">
-    <button id="btnMicDance" class="primary" onclick="toggleMicDance()">🎤 Start Live Mic Dance</button>
+    <button id="btnBleMicDance" class="primary" onclick="toggleBleMicDance()" disabled>🤖 StackChan Mic (BLE)</button>
+    <button id="btnMicDance" onclick="toggleMicDance()">📱 Phone Mic</button>
     <label style="display:inline-block">
       <input type="file" id="songFile" accept="audio/*" style="display:none" onchange="onSongSelected(this)" />
-      <button type="button" class="primary" onclick="document.getElementById('songFile').click()">🎧 Analyze &amp; Dance to Song</button>
+      <button type="button" onclick="document.getElementById('songFile').click()">🎧 Song File</button>
     </label>
   </div>
   <audio id="songPlayer" controls style="width:100%;display:none;margin-bottom:8px;height:36px"></audio>
   <div style="margin-bottom:6px">
-    <label style="font-size:0.76rem;color:var(--muted)">Servo Anticipation: <span id="anticVal">70 ms</span></label>
-    <input type="range" id="anticSlider" min="0" max="180" value="70" />
+    <label style="font-size:0.76rem;color:var(--muted)">SCLM Beat Threshold: <span id="anticVal">1.0</span> (Song antic: 70 ms)</label>
+    <input type="range" id="anticSlider" min="2" max="25" value="10" />
   </div>
-  <div id="beatLog" style="font-family:ui-monospace,Consolas,monospace;font-size:0.72rem;color:var(--muted);background:#090d16;border-radius:8px;padding:8px;max-height:76px;overflow-y:auto">Runs Beat This! (small0 ONNX, ~15 MB) locally in Chrome via WebGPU/WASM and sends beat + downbeat triggers over WebUSB.</div>
+  <div id="beatLog" style="font-family:ui-monospace,Consolas,monospace;font-size:0.72rem;color:var(--muted);background:#090d16;border-radius:8px;padding:8px;max-height:84px;overflow-y:auto">Runs CPJKU Beat This! Live Zero (8.1 MB stateful causal ONNX, 50 fps KV-cached, +40ms predictive SCLM). Stream StackChan's onboard mic over BLE or use your phone mic!</div>
 </div>
 
 <!-- Live Sensor Telemetry -->
@@ -332,7 +333,7 @@
 
 <!-- Firmware Flasher & Download -->
 <div class="card">
-  <h2><span>Firmware Flasher (v0.3.8 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
+  <h2><span>Firmware Flasher (v0.3.9 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
   <div class="row" style="margin-bottom:8px">
     <button id="btnFlashBle" class="primary" onclick="flashViaBleOta()" disabled title="Wireless OTA update over BLE (requires v0.3.2+)">⚡ Flash via BLE OTA</button>
     <button id="btnBootMode" onclick="enterBootloader()" disabled title="Reboot StackChan into Download Mode over USB/BLE">Reboot to Download Mode</button>
@@ -502,6 +503,7 @@ $('btnConnectBle').addEventListener('click', async () => {
       bleTxChar = null;
       bleTxQueue = [];
       bleRxStash = new Uint8Array(0);
+      if (bleMicRunning) stopBleMicDance(false);
       updateConnUi();
       logLine('BLE disconnected.');
     });
@@ -533,7 +535,13 @@ $('btnConnectBle').addEventListener('click', async () => {
             bleOtaAckResolver = null;
             fn({ respType, status, written });
           }
-        } else if (!bleOtaRunning && magic === VENDOR_MAGIC) { // Telemetry frame (32 bytes)
+        } else if (!bleOtaRunning && magic === 0x41 && off + 1 < combined.length && combined[off + 1] === 0x55) {
+          // BLE Mic IMA-ADPCM Audio Frame: [0x41, 0x55, seq(2), pred(2), stepIdx(1), 220 B ADPCM] = 227 bytes
+          if (off + 227 > combined.length) break;
+          const pkt = combined.subarray(off, off + 227);
+          off += 227;
+          if (bleMicRunning) onBleAdpcmPacket(pkt);
+        } else if (!bleOtaRunning && !bleMicRunning && magic === VENDOR_MAGIC) { // Telemetry frame (32 bytes)
           if (off + 1 + PAYLOAD_LEN > combined.length) break;
           const payload = combined.slice(off + 1, off + 1 + PAYLOAD_LEN);
           parseTelemetry(new DataView(payload.buffer));
@@ -706,6 +714,7 @@ function updateConnUi() {
   $('btnConnect').className = hidOn ? 'danger' : '';
   $('btnBootMode').disabled = !anyOn;
   $('btnFlashBle').disabled = !bleOn || bleOtaRunning;
+  if ($('btnBleMicDance')) $('btnBleMicDance').disabled = !bleOn || bleOtaRunning;
 }
 
 async function enterBootloader() {
@@ -904,21 +913,27 @@ $('beepVolSlider').addEventListener('input', e => {
 });
 
 $('anticSlider').addEventListener('input', e => {
-  $('anticVal').textContent = e.target.value + ' ms';
+  const th = (parseInt(e.target.value, 10) / 10).toFixed(1);
+  $('anticVal').textContent = th;
 });
 
 // ============================================================================
-// Beat This! AI Dance Engine (onnxruntime-web + nilsbc/beat-this-onnx)
+// Beat This! Live Zero — True 50 fps Stateful Causal Streaming Engine
+// (CPJKU/beat_this_live exported to 8.15 MB KV-cached ONNX + pure-JS Slaney Mel)
+// Supports: StackChan onboard mic over BLE (IMA-ADPCM), Phone Mic, & Audio Files!
 // ============================================================================
 const BT_SR = 22050;
 const BT_FPS = 50;
-const BT_MEL_URL   = 'https://huggingface.co/nilsbc/beat-this-onnx/resolve/main/logmel.onnx';
-const BT_MODEL_URL = 'https://huggingface.co/nilsbc/beat-this-onnx/resolve/main/beat_this_small0.onnx';
+const BT_HOP = 441;    // 20.0 ms @ 22,050 Hz
+const BT_NFFT = 1024;
+const BT_LIVE_MODEL_URL = './models/beat_this_live_zero.onnx';
+const BT_MEL_FB_URL     = './models/slaney_mel_128x513.bin';
 
 let ortLoaded = false;
-let melSession = null;
 let btSession = null;
+let slaneyMelFb = null; // Float32Array(128 * 513)
 let btLoadingPromise = null;
+let bleMicRunning = false;
 
 function beatLog(msg) {
   $('beatLog').textContent = msg;
@@ -942,8 +957,109 @@ function triggerRobotBeat(isDownbeat, strength = 85, beatInBar = 0, beatsPerBar 
   sendOut(new Uint8Array([0x0D, isDownbeat ? 1 : 0, strength, style, beatInBar, beatsPerBar]));
 }
 
+// --- Pure-JS 1024-point Radix-2 FFT + Slaney 128-bin Log-Mel (exact 1e-6 parity) ---
+const fftBitRev = new Uint16Array(BT_NFFT);
+const fftCos = new Float32Array(BT_NFFT / 2);
+const fftSin = new Float32Array(BT_NFFT / 2);
+const hannWin = new Float32Array(BT_NFFT);
+(function initFftTables() {
+  for (let i = 0; i < BT_NFFT; i++) {
+    let x = i, rev = 0;
+    for (let b = 0; b < 10; b++) { rev = (rev << 1) | (x & 1); x >>= 1; }
+    fftBitRev[i] = rev;
+    hannWin[i] = 0.5 * (1.0 - Math.cos((2.0 * Math.PI * i) / BT_NFFT)); // periodic Hann
+  }
+  for (let i = 0; i < BT_NFFT / 2; i++) {
+    const ang = (-2.0 * Math.PI * i) / BT_NFFT;
+    fftCos[i] = Math.cos(ang);
+    fftSin[i] = Math.sin(ang);
+  }
+})();
+
+const fftRe = new Float32Array(BT_NFFT);
+const fftIm = new Float32Array(BT_NFFT);
+const fftMag = new Float32Array(BT_NFFT / 2 + 1);
+
+function computeLogMelFrame(samples1024, outMel128) {
+  for (let i = 0; i < BT_NFFT; i++) {
+    const r = fftBitRev[i];
+    fftRe[r] = samples1024[i] * hannWin[i];
+    fftIm[r] = 0;
+  }
+  for (let size = 2; size <= BT_NFFT; size <<= 1) {
+    const half = size >> 1;
+    const step = BT_NFFT / size;
+    for (let i = 0; i < BT_NFFT; i += size) {
+      let tw = 0;
+      for (let j = 0; j < half; j++) {
+        const wr = fftCos[tw], wi = fftSin[tw];
+        tw += step;
+        const u = i + j, v = u + half;
+        const tr = wr * fftRe[v] - wi * fftIm[v];
+        const ti = wr * fftIm[v] + wi * fftRe[v];
+        fftRe[v] = fftRe[u] - tr;
+        fftIm[v] = fftIm[u] - ti;
+        fftRe[u] += tr;
+        fftIm[u] += ti;
+      }
+    }
+  }
+  const invSqrtN = 1.0 / 32.0; // 1 / sqrt(1024) matches torchaudio normalized="frame_length"
+  for (let k = 0; k <= BT_NFFT / 2; k++) {
+    fftMag[k] = Math.hypot(fftRe[k], fftIm[k]) * invSqrtN;
+  }
+  const nFreqs = BT_NFFT / 2 + 1;
+  for (let m = 0; m < 128; m++) {
+    let sum = 0.0;
+    const base = m * nFreqs;
+    for (let k = 0; k < nFreqs; k++) {
+      const w = slaneyMelFb[base + k];
+      if (w !== 0) sum += w * fftMag[k];
+    }
+    outMel128[m] = Math.log1p(1000.0 * sum);
+  }
+}
+
+// --- IMA-ADPCM 4-bit Decoder (exact inverse of StackChan src/ima_adpcm.h) ---
+const ADPCM_IDX_TAB = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+const ADPCM_STEP_TAB = [
+  7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+  50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
+  337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
+  2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
+  15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+];
+
+function decodeImaAdpcmPacket(pkt227, out441) {
+  const dv = new DataView(pkt227.buffer, pkt227.byteOffset, pkt227.byteLength);
+  let pred = dv.getInt16(4, true);
+  let idx = Math.max(0, Math.min(88, pkt227[6]));
+  out441[0] = pred / 32768.0;
+  let pos = 1;
+  for (let i = 7; i < 227; i++) {
+    const b = pkt227[i];
+    for (let shift = 0; shift <= 4; shift += 4) {
+      const code = (b >> shift) & 0x0F;
+      const step = ADPCM_STEP_TAB[idx];
+      let diff = step >> 3;
+      if (code & 4) diff += step;
+      if (code & 2) diff += (step >> 1);
+      if (code & 1) diff += (step >> 2);
+      pred = (code & 8) ? (pred - diff) : (pred + diff);
+      if (pred > 32767) pred = 32767;
+      else if (pred < -32768) pred = -32768;
+      idx += ADPCM_IDX_TAB[code];
+      if (idx < 0) idx = 0;
+      else if (idx > 88) idx = 88;
+      out441[pos++] = pred / 32768.0;
+    }
+  }
+  return dv.getUint16(2, true); // packet seq
+}
+
+// --- Load Beat This! Live Zero ONNX + Slaney Mel FB ---
 async function ensureBeatThisLoaded() {
-  if (melSession && btSession) return;
+  if (btSession && slaneyMelFb) return;
   if (btLoadingPromise) return btLoadingPromise;
   btLoadingPromise = (async () => {
     try {
@@ -952,37 +1068,28 @@ async function ensureBeatThisLoaded() {
         beatLog('Loading onnxruntime-web...');
         await new Promise((resolve, reject) => {
           const s = document.createElement('script');
-          s.src = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.21.0/dist/ort.webgpu.min.js';
+          s.src = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.21.0/dist/ort.min.js';
           s.onload = resolve;
           s.onerror = () => reject(new Error('Failed to load onnxruntime-web'));
           document.head.appendChild(s);
         });
         ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.21.0/dist/';
+        ort.env.wasm.numThreads = 1; // avoids SharedArrayBuffer CORS restrictions on GitHub Pages
         ortLoaded = true;
       }
 
-      const providers = ('gpu' in navigator) ? ['webgpu', 'wasm'] : ['wasm'];
-      $('beatModelStatus').textContent = 'Downloading models (~15 MB)...';
-      beatLog('Fetching logmel.onnx (4.4 MB) & beat_this_small0.onnx (10.5 MB) from Hugging Face...');
-
-      const [melBuf, btBuf] = await Promise.all([
-        fetch(BT_MEL_URL).then(r => { if (!r.ok) throw new Error('logmel fetch ' + r.status); return r.arrayBuffer(); }),
-        fetch(BT_MODEL_URL).then(r => { if (!r.ok) throw new Error('beat_this fetch ' + r.status); return r.arrayBuffer(); }),
+      $('beatModelStatus').textContent = 'Downloading Live Zero (8.1 MB)...';
+      beatLog('Fetching Beat This! Live Zero ONNX (8.1 MB) + Slaney Mel filterbank...');
+      const [modelBuf, fbBuf] = await Promise.all([
+        fetch(BT_LIVE_MODEL_URL).then(r => { if (!r.ok) throw new Error('model fetch ' + r.status); return r.arrayBuffer(); }),
+        fetch(BT_MEL_FB_URL).then(r => { if (!r.ok) throw new Error('mel fb fetch ' + r.status); return r.arrayBuffer(); }),
       ]);
+      slaneyMelFb = new Float32Array(fbBuf);
 
       $('beatModelStatus').textContent = 'Initializing...';
-      // logmel uses STFT ops best run on WASM; beat_this transformer uses WebGPU if available
-      melSession = await ort.InferenceSession.create(melBuf, { executionProviders: ['wasm'] });
-      let usedEp = 'wasm';
-      try {
-        btSession = await ort.InferenceSession.create(btBuf, { executionProviders: providers });
-        usedEp = providers[0];
-      } catch (_) {
-        btSession = await ort.InferenceSession.create(btBuf, { executionProviders: ['wasm'] });
-        usedEp = 'wasm';
-      }
-      $('beatModelStatus').textContent = `Ready (${usedEp.toUpperCase()})`;
-      beatLog(`Beat This! ready on ${usedEp.toUpperCase()}. Pick a song or start Live Mic Dance!`);
+      btSession = await ort.InferenceSession.create(modelBuf, { executionProviders: ['wasm'] });
+      $('beatModelStatus').textContent = 'Live Zero Ready (WASM)';
+      beatLog('Beat This! Live Zero ready! Tap "StackChan Mic (BLE)", "Phone Mic", or "Song File".');
     } catch (e) {
       btLoadingPromise = null;
       $('beatModelStatus').textContent = 'Load failed';
@@ -993,46 +1100,329 @@ async function ensureBeatThisLoaded() {
   return btLoadingPromise;
 }
 
-// Minimal Beat This! peak-picking postprocessor (operates on 50 fps logits)
-function pickBeatPeaks(beatLogits, downbeatLogits, startFrame = 0, endFrame = beatLogits.length, thresh = 0.0) {
-  const beats = [];
-  const win = 3; // 7-frame local maximum (~140 ms min spacing)
-  for (let i = Math.max(startFrame, win); i < Math.min(endFrame, beatLogits.length - win); i++) {
-    const v = beatLogits[i];
-    if (v <= thresh) continue;
-    let isMax = true;
-    for (let k = -win; k <= win; k++) {
-      if (k !== 0 && beatLogits[i + k] > v) { isMax = false; break; }
-    }
-    if (!isMax) continue;
-    // Check if downbeat peaks within ±2 frames
-    let dbMax = -99;
-    for (let k = -2; k <= 2; k++) {
-      if (i + k >= 0 && i + k < downbeatLogits.length && downbeatLogits[i + k] > dbMax) {
-        dbMax = downbeatLogits[i + k];
+// --- Stateful 1-Frame Beat This! Live Zero Runner + SCLM (shift=3, lookahead=1) ---
+const LIVE_STATE_SPEC = [
+  ['c0',  'c0_out',  [1, 1, 128, 2]],
+  ['c1',  'c1_out',  [1, 32, 32, 2]],
+  ['c2',  'c2_out',  [1, 64, 16, 2]],
+  ['c3',  'c3_out',  [1, 128, 8, 2]],
+  ['fk0', 'fk0_out', [32, 1, 256, 32]], ['fv0', 'fv0_out', [32, 1, 256, 32]],
+  ['fk1', 'fk1_out', [16, 2, 256, 32]], ['fv1', 'fv1_out', [16, 2, 256, 32]],
+  ['fk2', 'fk2_out', [8,  4, 256, 32]], ['fv2', 'fv2_out', [8,  4, 256, 32]],
+  ['tk0', 'tk0_out', [1, 4, 256, 32]],  ['tv0', 'tv0_out', [1, 4, 256, 32]],
+  ['tk1', 'tk1_out', [1, 4, 256, 32]],  ['tv1', 'tv1_out', [1, 4, 256, 32]],
+  ['tk2', 'tk2_out', [1, 4, 256, 32]],  ['tv2', 'tv2_out', [1, 4, 256, 32]],
+  ['tk3', 'tk3_out', [1, 4, 256, 32]],  ['tv3', 'tv3_out', [1, 4, 256, 32]],
+  ['tk4', 'tk4_out', [1, 4, 256, 32]],  ['tv4', 'tv4_out', [1, 4, 256, 32]],
+  ['tk5', 'tk5_out', [1, 4, 256, 32]],  ['tv5', 'tv5_out', [1, 4, 256, 32]],
+];
+
+class LiveZeroStream {
+  constructor() {
+    this.reset();
+  }
+
+  reset() {
+    this.step = 0n;
+    this.frameIdx = 0;
+    this.state = {};
+    if (typeof ort !== 'undefined') {
+      for (const [inName, , dims] of LIVE_STATE_SPEC) {
+        const len = dims.reduce((a, b) => a * b, 1);
+        this.state[inName] = new ort.Tensor('float32', new Float32Array(len), dims);
       }
     }
-    const isDownbeat = dbMax > 0.0;
-    beats.push({ time: i / BT_FPS, isDownbeat, score: v });
+    this.stftBuf = new Float32Array(BT_NFFT);
+    this.agcPeak = 0.25;
+    // SCLM (lookahead=1 -> 3-frame window, cooldown=5 frames = 100ms)
+    this.winB = [];
+    this.winD = [];
+    this.lastBeatF = -999;
+    this.lastDownF = -999;
+    // Measure tracking for forward-nod -> 2-measure-locked L->R sweep
+    this.recentBeatTimes = [];
+    this.inMeasure = false;
+    this.fullMeasures = 0;
+    this.beatInBar = 0;
+    this.beatsPerBar = 4;
+    this.beatsSinceLastDb = 0;
+    this.avgMs = 0;
   }
-  return beats;
+
+  async stepAudio441(samples441, autoGain = false) {
+    // Shift 1024-sample STFT window left by 441 and append new hop
+    this.stftBuf.copyWithin(0, BT_HOP);
+    if (autoGain) {
+      let pk = 0;
+      for (let i = 0; i < BT_HOP; i++) {
+        const a = Math.abs(samples441[i]);
+        if (a > pk) pk = a;
+      }
+      if (pk > this.agcPeak) this.agcPeak = this.agcPeak * 0.5 + pk * 0.5;
+      else this.agcPeak = this.agcPeak * 0.99 + pk * 0.01;
+      const gain = (pk > 0.004) ? Math.min(8.0, 0.45 / Math.max(this.agcPeak, 0.05)) : 1.0;
+      for (let i = 0; i < BT_HOP; i++) {
+        this.stftBuf[BT_NFFT - BT_HOP + i] = Math.max(-1, Math.min(1, samples441[i] * gain));
+      }
+    } else {
+      this.stftBuf.set(samples441, BT_NFFT - BT_HOP);
+    }
+
+    const mel = new Float32Array(128);
+    computeLogMelFrame(this.stftBuf, mel);
+    return this.stepMel128(mel);
+  }
+
+  async stepMel128(mel128) {
+    const t0 = performance.now();
+    const feeds = {
+      mel: new ort.Tensor('float32', mel128, [1, 1, 128]),
+      step: new ort.Tensor('int64', new BigInt64Array([this.step]), [1]),
+    };
+    for (const [inName] of LIVE_STATE_SPEC) {
+      feeds[inName] = this.state[inName];
+    }
+    const outs = await btSession.run(feeds);
+    const beatLogit = outs.beat.data[0];
+    const downLogit = outs.downbeat.data[0];
+    for (const [inName, outName] of LIVE_STATE_SPEC) {
+      this.state[inName] = outs[outName];
+    }
+    this.step += 1n;
+    const t = this.frameIdx++;
+    const dtMs = performance.now() - t0;
+    this.avgMs = this.avgMs ? (this.avgMs * 0.9 + dtMs * 0.1) : dtMs;
+
+    // Shifted Causal Local Max (SCLM, shift=3, lookahead=1 -> +40ms predictive!)
+    const thresh = (parseInt($('anticSlider').value, 10) || 10) / 10.0;
+    this.winB.push(beatLogit);
+    this.winD.push(downLogit);
+    if (this.winB.length > 3) { this.winB.shift(); this.winD.shift(); }
+
+    let firedBeat = false;
+    let firedDown = false;
+    if (this.winB.length === 3) {
+      const cB = this.winB[1];
+      if (cB >= thresh && cB >= this.winB[0] && cB >= this.winB[2] && (t - this.lastBeatF) >= 5) {
+        firedBeat = true;
+        this.lastBeatF = t;
+        const maxD = Math.max(this.winD[0], this.winD[1], this.winD[2]);
+        if (maxD >= thresh && (t - this.lastDownF) >= 10) {
+          firedDown = true;
+          this.lastDownF = t;
+        }
+      }
+    }
+    return { beatLogit, downLogit, firedBeat, firedDown, frame: t };
+  }
+
+  onBeatEvent(isDownbeat, sourceLabel) {
+    const nowMs = performance.now();
+    this.recentBeatTimes.push(nowMs);
+    if (this.recentBeatTimes.length > 10) this.recentBeatTimes.shift();
+
+    // Update BPM estimate
+    let bpmStr = '—';
+    if (this.recentBeatTimes.length >= 3) {
+      const diffs = [];
+      for (let i = 1; i < this.recentBeatTimes.length; i++) {
+        const dt = this.recentBeatTimes[i] - this.recentBeatTimes[i - 1];
+        if (dt >= 260 && dt <= 1250) diffs.push(dt);
+      }
+      if (diffs.length >= 2) {
+        diffs.sort((a, b) => a - b);
+        const med = diffs[Math.floor(diffs.length / 2)];
+        bpmStr = String(Math.round(60000 / med));
+      }
+    }
+
+    // Track meter + require 2 full measures after downbeat lock before sweeping L -> R
+    if (isDownbeat) {
+      if (this.inMeasure && this.beatsSinceLastDb >= 2 && this.beatsSinceLastDb <= 8) {
+        this.beatsPerBar = this.beatsSinceLastDb;
+        this.fullMeasures++;
+      } else if (this.inMeasure && this.beatInBar >= 1) {
+        this.fullMeasures++;
+      }
+      this.inMeasure = true;
+      this.beatInBar = 0;
+      this.beatsSinceLastDb = 1;
+    } else if (this.inMeasure) {
+      this.beatsSinceLastDb++;
+      this.beatInBar++;
+      if (this.beatInBar >= this.beatsPerBar) {
+        this.fullMeasures++;
+        this.beatInBar = 0;
+      }
+    }
+
+    const sweepLocked = this.inMeasure && this.fullMeasures >= 2;
+    const bpbToSend = sweepLocked ? this.beatsPerBar : 0;
+    flashBeatDot(this.beatInBar % 4, isDownbeat);
+    triggerRobotBeat(isDownbeat, isDownbeat ? 90 : 75, this.beatInBar, bpbToSend);
+
+    $('beatBpm').textContent = `BPM: ${bpmStr} · ${this.inMeasure ? (this.beatsPerBar + '/4') : '?'}`;
+    const phaseStr = sweepLocked
+      ? `${this.beatsPerBar}/4 sweep (${this.beatInBar + 1}/${this.beatsPerBar})`
+      : `nodding forward (${this.fullMeasures}/2 bars)`;
+    beatLog(`Live Zero [${sourceLabel}] ${this.avgMs.toFixed(1)} ms/f | ${phaseStr}${isDownbeat ? ' ★ DOWNBEAT' : ''}`);
+  }
 }
 
-async function runBeatThisOnMono22k(samples) {
-  const audioTensor = new ort.Tensor('float32', samples, [1, samples.length]);
-  const melOut = await melSession.run({ audio: audioTensor });
-  const mel = melOut.mel; // shape [frames, 128]
-  const frames = mel.dims[0];
-  const mel3d = new ort.Tensor('float32', mel.data, [1, frames, 128]);
-  const btOut = await btSession.run({ mel: mel3d });
-  return {
-    beat: btOut.beat_logits.data,
-    downbeat: btOut.downbeat_logits.data,
-    frames
-  };
+let liveEngine = null;
+let liveQueue = [];
+let livePumpBusy = false;
+let bleAudioPktCount = 0;
+let bleAudioLastStatsMs = 0;
+
+async function pumpLiveQueue(sourceLabel, autoGain) {
+  if (livePumpBusy) return;
+  livePumpBusy = true;
+  try {
+    while (liveQueue.length > 0 && (bleMicRunning || micRunning)) {
+      // Keep real-time latency tight if device ever falls behind
+      if (liveQueue.length > 6) {
+        liveQueue.splice(0, liveQueue.length - 2);
+      }
+      const frame441 = liveQueue.shift();
+      const res = await liveEngine.stepAudio441(frame441, autoGain);
+      if (res.firedBeat) {
+        liveEngine.onBeatEvent(res.firedDown, sourceLabel);
+      }
+    }
+  } catch (e) {
+    beatLog('Live Zero err: ' + e.message);
+  } finally {
+    livePumpBusy = false;
+  }
 }
 
-// --- Mode 1: Analyze & Dance to Audio File (plays via StackChan USB Speaker!) ---
+// --- Mode 1: StackChan Onboard Mic -> BLE IMA-ADPCM -> Beat This! Live Zero -> BLE Beat Back ---
+function onBleAdpcmPacket(pkt227) {
+  const samples441 = new Float32Array(BT_HOP);
+  decodeImaAdpcmPacket(pkt227, samples441);
+  liveQueue.push(samples441);
+  bleAudioPktCount++;
+  const now = performance.now();
+  if (now - bleAudioLastStatsMs >= 1500) {
+    const fps = (bleAudioPktCount * 1000 / Math.max(1, now - bleAudioLastStatsMs)).toFixed(0);
+    bleAudioPktCount = 0;
+    bleAudioLastStatsMs = now;
+    if (liveEngine && !liveEngine.inMeasure) {
+      beatLog(`Streaming StackChan mic @ ${fps} Hz BLE | Live Zero ${liveEngine.avgMs.toFixed(1)} ms/f — listening for beats...`);
+    }
+  }
+  pumpLiveQueue('BLE Mic', true);
+}
+
+async function toggleBleMicDance() {
+  if (bleMicRunning) {
+    await stopBleMicDance(true);
+    return;
+  }
+  if (!bleDev?.gatt?.connected) {
+    beatLog('Connect BLE first to stream StackChan mic audio.');
+    return;
+  }
+  stopMicDance();
+  try {
+    await ensureBeatThisLoaded();
+    liveEngine = new LiveZeroStream();
+    liveQueue = [];
+    bleAudioPktCount = 0;
+    bleAudioLastStatsMs = performance.now();
+    bleMicRunning = true;
+    $('btnBleMicDance').textContent = '⏹ Stop StackChan Mic';
+    $('btnBleMicDance').className = 'danger';
+    await sendOut(new Uint8Array([0x10, 1])); // CMD_SET_BLE_AUDIO = 1
+    beatLog('Started StackChan 22.05 kHz BLE mic stream -> Beat This! Live Zero (+40ms predictive)...');
+  } catch (e) {
+    await stopBleMicDance(true);
+    beatLog('BLE mic dance error: ' + e.message);
+  }
+}
+
+async function stopBleMicDance(sendStopCmd = true) {
+  bleMicRunning = false;
+  liveQueue = [];
+  if (sendStopCmd && bleDev?.gatt?.connected) {
+    try { await sendOut(new Uint8Array([0x10, 0])); } catch (_) {}
+  }
+  $('btnBleMicDance').textContent = '🤖 StackChan Mic (BLE)';
+  $('btnBleMicDance').className = 'primary';
+}
+
+// --- Mode 2: Phone Mic -> Beat This! Live Zero (50 fps causal streaming) ---
+let micRunning = false;
+let micStream = null;
+let micCtx = null;
+let micProc = null;
+let micAccum = new Float32Array(BT_HOP);
+let micAccumPos = 0;
+
+async function toggleMicDance() {
+  if (micRunning) {
+    stopMicDance();
+    return;
+  }
+  if (bleMicRunning) await stopBleMicDance(true);
+  try {
+    await ensureBeatThisLoaded();
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+    });
+    micCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const nativeSr = micCtx.sampleRate;
+    const src = micCtx.createMediaStreamSource(micStream);
+    micProc = micCtx.createScriptProcessor(2048, 1, 1);
+
+    liveEngine = new LiveZeroStream();
+    liveQueue = [];
+    micAccumPos = 0;
+    const ratio = nativeSr / BT_SR;
+    let fracPos = 0;
+
+    micProc.onaudioprocess = (e) => {
+      e.outputBuffer.getChannelData(0).fill(0);
+      if (!micRunning) return;
+      const inp = e.inputBuffer.getChannelData(0);
+      while (fracPos < inp.length - 1) {
+        const idx = Math.floor(fracPos);
+        const f = fracPos - idx;
+        micAccum[micAccumPos++] = inp[idx] + (inp[idx + 1] - inp[idx]) * f;
+        if (micAccumPos >= BT_HOP) {
+          liveQueue.push(micAccum.slice());
+          micAccumPos = 0;
+          pumpLiveQueue('Phone Mic', false);
+        }
+        fracPos += ratio;
+      }
+      fracPos -= inp.length;
+    };
+    src.connect(micProc);
+    micProc.connect(micCtx.destination);
+
+    micRunning = true;
+    $('btnMicDance').textContent = '⏹ Stop Phone Mic';
+    $('btnMicDance').className = 'danger';
+    beatLog('Beat This! Live Zero streaming phone mic @ 50 fps (+40ms predictive SCLM)...');
+  } catch (e) {
+    stopMicDance();
+    beatLog('Phone mic error: ' + e.message);
+  }
+}
+
+function stopMicDance() {
+  micRunning = false;
+  liveQueue = [];
+  if (micProc) { try { micProc.disconnect(); } catch (_) {} micProc = null; }
+  if (micCtx) { try { micCtx.close(); } catch (_) {} micCtx = null; }
+  if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
+  $('btnMicDance').textContent = '📱 Phone Mic';
+  $('btnMicDance').className = '';
+}
+
+// --- Mode 3: Analyze & Dance to Song File with Beat This! Live Zero ---
 let songBeats = [];
 let songBeatIdx = 0;
 let songRaf = 0;
@@ -1047,7 +1437,6 @@ function resetSongMeasureState() {
   songBeatInBar = 0;
 }
 
-// Infer most common beats-per-bar from downbeat spacing in a beat list
 function inferBeatsPerBar(beats) {
   const counts = {};
   let lastDb = -1;
@@ -1071,12 +1460,11 @@ async function onSongSelected(input) {
   const file = input.files?.[0];
   if (!file) return;
   stopMicDance();
+  if (bleMicRunning) await stopBleMicDance(true);
   try {
     await ensureBeatThisLoaded();
     beatLog(`Decoding "${file.name}"...`);
     const arrayBuf = await file.arrayBuffer();
-
-    // Decode & resample to 22050 Hz mono via OfflineAudioContext
     const tmpCtx = new (window.AudioContext || window.webkitAudioContext)();
     const decoded = await tmpCtx.decodeAudioData(arrayBuf.slice(0));
     await tmpCtx.close();
@@ -1090,30 +1478,19 @@ async function onSongSelected(input) {
     const rendered = await offCtx.startRendering();
     const mono = rendered.getChannelData(0);
 
-    // Run Beat This! in 28-second chunks (1400 frames <= 1500 max) with 2s overlap
-    const chunkSec = 28;
-    const stepSec = 26;
+    const eng = new LiveZeroStream();
     const allBeats = [];
-    const totalChunks = Math.max(1, Math.ceil(decoded.duration / stepSec));
-
-    for (let c = 0; c < totalChunks; c++) {
-      const startSec = c * stepSec;
-      if (startSec >= decoded.duration) break;
-      const startSamp = Math.floor(startSec * BT_SR);
-      const endSamp = Math.min(mono.length, Math.floor((startSec + chunkSec) * BT_SR));
-      if (endSamp - startSamp < BT_SR) break;
-
-      beatLog(`Analyzing chunk ${c + 1}/${totalChunks} with Beat This!...`);
-      const slice = mono.slice(startSamp, endSamp);
-      const { beat, downbeat, frames } = await runBeatThisOnMono22k(slice);
-      const validStart = (c === 0) ? 0 : Math.floor(1.0 * BT_FPS);
-      const validEnd   = (endSamp >= mono.length) ? frames : Math.floor((stepSec + 1.0) * BT_FPS);
-      const chunkBeats = pickBeatPeaks(beat, downbeat, validStart, validEnd, 0.0);
-      for (const b of chunkBeats) {
-        const t = startSec + b.time;
-        if (!allBeats.length || t - allBeats[allBeats.length - 1].time > 0.16) {
-          allBeats.push({ time: t, isDownbeat: b.isDownbeat, score: b.score });
-        }
+    const totalFrames = Math.floor(mono.length / BT_HOP);
+    for (let f = 0; f < totalFrames; f++) {
+      const slice = mono.subarray(f * BT_HOP, f * BT_HOP + BT_HOP);
+      const res = await eng.stepAudio441(slice, false);
+      if (res.firedBeat) {
+        const predSec = (res.frame + 2) / BT_FPS;
+        allBeats.push({ time: predSec, isDownbeat: res.firedDown });
+      }
+      if ((f % 100) === 0) {
+        beatLog(`Beat This! Live Zero analyzing... ${Math.round(f * 100 / Math.max(1, totalFrames))}%`);
+        await new Promise(r => setTimeout(r, 0));
       }
     }
 
@@ -1122,7 +1499,6 @@ async function onSongSelected(input) {
     songBeatsPerBar = inferBeatsPerBar(songBeats);
     resetSongMeasureState();
 
-    // Estimate average BPM
     if (songBeats.length >= 2) {
       const diffs = [];
       for (let i = 1; i < songBeats.length; i++) {
@@ -1137,7 +1513,7 @@ async function onSongSelected(input) {
     const player = $('songPlayer');
     player.src = URL.createObjectURL(file);
     player.style.display = 'block';
-    beatLog(`Ready! Found ${songBeats.length} beats (${songBeats.filter(b => b.isDownbeat).length} downbeats, ${songBeatsPerBar}/4). Press Play!`);
+    beatLog(`Live Zero found ${songBeats.length} beats (${songBeats.filter(b => b.isDownbeat).length} downbeats, ${songBeatsPerBar}/4). Press Play!`);
 
     player.onseeked = () => {
       const nowT = player.currentTime;
@@ -1152,14 +1528,11 @@ async function onSongSelected(input) {
       if (songRaf) cancelAnimationFrame(songRaf);
       const tick = () => {
         if (player.paused || player.ended) return;
-        const anticSec = (parseInt($('anticSlider').value, 10) || 70) / 1000;
-        const t = player.currentTime + anticSec;
+        const t = player.currentTime + 0.07; // 70 ms servo anticipation
         while (songBeatIdx < songBeats.length && songBeats[songBeatIdx].time <= t) {
           const b = songBeats[songBeatIdx++];
           if (b.isDownbeat) {
-            if (songInMeasure && songBeatInBar >= 1) {
-              songFullMeasures++;
-            }
+            if (songInMeasure && songBeatInBar >= 1) songFullMeasures++;
             songInMeasure = true;
             songBeatInBar = 0;
           } else if (songInMeasure) {
@@ -1173,11 +1546,6 @@ async function onSongSelected(input) {
           const bpbToSend = sweepLocked ? songBeatsPerBar : 0;
           flashBeatDot(songBeatInBar % 4, b.isDownbeat);
           triggerRobotBeat(b.isDownbeat, b.isDownbeat ? 90 : 75, songBeatInBar, bpbToSend);
-          if (!sweepLocked) {
-            beatLog(`Nodding forward — locking meter (${songFullMeasures}/2 full measures)...`);
-          } else {
-            beatLog(`Dancing ${songBeatsPerBar}/4 sweep — beat ${songBeatInBar + 1}/${songBeatsPerBar}${b.isDownbeat ? ' (DOWNBEAT)' : ''}`);
-          }
         }
         songRaf = requestAnimationFrame(tick);
       };
@@ -1187,205 +1555,6 @@ async function onSongSelected(input) {
   } catch (e) {
     beatLog('Song analysis failed: ' + e.message);
   }
-}
-
-// --- Mode 2: Live Mic Rolling-Window Beat This! + Phase-Locked Beat Clock ---
-let micRunning = false;
-let micStream = null;
-let micCtx = null;
-let micProc = null;
-let micTimer = null;
-let micClockRaf = 0;
-let micRing = new Float32Array(BT_SR * 5); // 5-second rolling window @ 22050 Hz
-let micRingPos = 0;
-let micRingFilled = 0;
-let micBusy = false;
-
-let lockedPeriodMs = 0;
-let nextBeatPerfMs = 0;
-let lastLockPerfMs = 0;
-let micBeatCounter = 0;
-let micDownbeatLocked = false;
-let micLockedBeats = 0;
-let beatsPerBar = 4;
-
-async function toggleMicDance() {
-  if (micRunning) {
-    stopMicDance();
-    return;
-  }
-  try {
-    await ensureBeatThisLoaded();
-    micStream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
-    });
-    micCtx = new (window.AudioContext || window.webkitAudioContext)();
-    const nativeSr = micCtx.sampleRate;
-    const src = micCtx.createMediaStreamSource(micStream);
-    micProc = micCtx.createScriptProcessor(4096, 1, 1);
-
-    micRing.fill(0);
-    micRingPos = 0;
-    micRingFilled = 0;
-    lockedPeriodMs = 0;
-    nextBeatPerfMs = 0;
-    micDownbeatLocked = false;
-    micLockedBeats = 0;
-    micBeatCounter = 0;
-    beatsPerBar = 4;
-
-    // Linear-resample live mic chunks to 22050 Hz into 5s ring buffer
-    const ratio = nativeSr / BT_SR;
-    micProc.onaudioprocess = (e) => {
-      e.outputBuffer.getChannelData(0).fill(0);
-      const inp = e.inputBuffer.getChannelData(0);
-      const outLen = Math.floor(inp.length / ratio);
-      for (let i = 0; i < outLen; i++) {
-        const pos = i * ratio;
-        const idx = Math.floor(pos);
-        const frac = pos - idx;
-        const s0 = inp[idx] || 0;
-        const s1 = inp[Math.min(idx + 1, inp.length - 1)] || 0;
-        micRing[micRingPos] = s0 + (s1 - s0) * frac;
-        micRingPos = (micRingPos + 1) % micRing.length;
-        if (micRingFilled < micRing.length) micRingFilled++;
-      }
-    };
-    src.connect(micProc);
-    micProc.connect(micCtx.destination);
-
-    micRunning = true;
-    $('btnMicDance').textContent = '⏹ Stop Live Mic Dance';
-    $('btnMicDance').className = 'danger';
-    beatLog('Listening to mic... play music nearby (takes ~2s to lock BPM).');
-
-    // Run Beat This! every 350 ms on the rolling 5-second buffer
-    micTimer = setInterval(async () => {
-      if (!micRunning || micBusy || micRingFilled < BT_SR * 2.5) return;
-      micBusy = true;
-      try {
-        const captureTimeMs = performance.now();
-        const winLen = Math.min(micRingFilled, micRing.length);
-        const linear = new Float32Array(winLen);
-        const start = (micRingPos - winLen + micRing.length) % micRing.length;
-        const firstPart = Math.min(winLen, micRing.length - start);
-        linear.set(micRing.subarray(start, start + firstPart), 0);
-        if (firstPart < winLen) {
-          linear.set(micRing.subarray(0, winLen - firstPart), firstPart);
-        }
-
-        // Skip silence
-        let peak = 0;
-        for (let i = linear.length - BT_SR; i < linear.length; i += 8) {
-          const a = Math.abs(linear[i]);
-          if (a > peak) peak = a;
-        }
-        if (peak < 0.015) {
-          lockedPeriodMs = 0;
-          micDownbeatLocked = false;
-          micLockedBeats = 0;
-          $('beatBpm').textContent = 'BPM: — (quiet)';
-          micBusy = false;
-          return;
-        }
-
-        const { beat, downbeat, frames } = await runBeatThisOnMono22k(linear);
-        const peaks = pickBeatPeaks(beat, downbeat, 8, frames - 6, -0.3);
-        if (peaks.length >= 3) {
-          const winDurSec = winLen / BT_SR;
-          // Infer beatsPerBar if >= 2 downbeats appear in window
-          const dbIndices = [];
-          for (let i = 0; i < peaks.length; i++) {
-            if (peaks[i].isDownbeat) dbIndices.push(i);
-          }
-          if (dbIndices.length >= 2) {
-            const span = dbIndices[dbIndices.length - 1] - dbIndices[dbIndices.length - 2];
-            if (span >= 2 && span <= 8) beatsPerBar = span;
-          }
-
-          // Median inter-beat interval
-          const ibis = [];
-          for (let i = 1; i < peaks.length; i++) {
-            const dt = (peaks[i].time - peaks[i - 1].time) * 1000;
-            if (dt >= 300 && dt <= 1100) ibis.push(dt);
-          }
-          if (ibis.length >= 2) {
-            ibis.sort((a, b) => a - b);
-            const medMs = ibis[Math.floor(ibis.length / 2)];
-            lockedPeriodMs = lockedPeriodMs ? (lockedPeriodMs * 0.65 + medMs * 0.35) : medMs;
-            const lastPeak = peaks[peaks.length - 1];
-            const lastPeakPerfMs = captureTimeMs - (winDurSec - lastPeak.time) * 1000;
-            const anticMs = parseInt($('anticSlider').value, 10) || 70;
-            let nextT = lastPeakPerfMs;
-            let stepCount = 0;
-            const nowP = performance.now();
-            while (nextT - anticMs <= nowP + 20) {
-              nextT += lockedPeriodMs;
-              stepCount++;
-            }
-            nextBeatPerfMs = nextT;
-            lastLockPerfMs = nowP;
-
-            // Anchor beat-in-bar phase from the latest detected downbeat in the window
-            if (dbIndices.length >= 1) {
-              const lastDbIdx = dbIndices[dbIndices.length - 1];
-              const beatsSinceDb = (peaks.length - 1 - lastDbIdx) + stepCount;
-              micBeatCounter = beatsSinceDb % beatsPerBar;
-              micDownbeatLocked = true;
-            }
-            const bpm = Math.round(60000 / lockedPeriodMs);
-            const fullBars = Math.floor(micLockedBeats / beatsPerBar);
-            $('beatBpm').textContent = `BPM: ${bpm} · ${micDownbeatLocked ? (beatsPerBar + '/4') : '?'}`;
-            const statusStr = (micDownbeatLocked && fullBars >= 2)
-              ? `${beatsPerBar}/4 sweep active`
-              : `nodding forward (${micDownbeatLocked ? (fullBars + '/2 measures') : 'waiting for downbeat'})`;
-            beatLog(`Beat This! @ ${bpm} BPM — ${statusStr}`);
-          }
-        }
-      } catch (err) {
-        beatLog('Mic inference err: ' + err.message);
-      } finally {
-        micBusy = false;
-      }
-    }, 350);
-
-    // 60 Hz phase-locked beat firing loop
-    const clockTick = () => {
-      if (!micRunning) return;
-      const nowP = performance.now();
-      const anticMs = parseInt($('anticSlider').value, 10) || 70;
-      if (lockedPeriodMs > 0 && nowP - lastLockPerfMs < 3500 && nextBeatPerfMs > 0) {
-        if (nowP >= nextBeatPerfMs - anticMs) {
-          const isDb = micDownbeatLocked && (micBeatCounter === 0);
-          const fullBars = Math.floor(micLockedBeats / beatsPerBar);
-          const sweepLocked = micDownbeatLocked && (fullBars >= 2);
-          const bpbToSend = sweepLocked ? beatsPerBar : 0;
-          flashBeatDot(micBeatCounter % 4, isDb);
-          triggerRobotBeat(isDb, isDb ? 90 : 75, micBeatCounter, bpbToSend);
-
-          if (micDownbeatLocked) micLockedBeats++;
-          micBeatCounter = (micBeatCounter + 1) % beatsPerBar;
-          nextBeatPerfMs += lockedPeriodMs;
-        }
-      }
-      micClockRaf = requestAnimationFrame(clockTick);
-    };
-    micClockRaf = requestAnimationFrame(clockTick);
-  } catch (e) {
-    stopMicDance();
-    beatLog('Mic dance error: ' + e.message);
-  }
-}
-
-function stopMicDance() {
-  micRunning = false;
-  if (micTimer) { clearInterval(micTimer); micTimer = null; }
-  if (micClockRaf) { cancelAnimationFrame(micClockRaf); micClockRaf = 0; }
-  if (micProc) { try { micProc.disconnect(); } catch (_) {} micProc = null; }
-  if (micCtx) { try { micCtx.close(); } catch (_) {} micCtx = null; }
-  if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
-  $('btnMicDance').textContent = '🎤 Start Live Mic Dance';
-  $('btnMicDance').className = 'primary';
 }
 
 function playBrowserMelody() {
@@ -1477,6 +1646,7 @@ async function flashViaBleOta() {
     flashLog('Connect BLE first before running BLE OTA.');
     return;
   }
+  if (bleMicRunning) await stopBleMicDance(true);
   bleOtaRunning = true;
   bleTxQueue = [];
   updateConnUi();

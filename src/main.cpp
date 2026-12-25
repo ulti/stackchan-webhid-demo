@@ -22,6 +22,7 @@ uint32_t tud_vendor_n_read(uint8_t idx, void* buffer, uint32_t bufsize);
 #include "audio_fft.h"
 #include "visualizer_renderer.h"
 #include "ble_ota.h"
+#include "ima_adpcm.h"
 
 using namespace sc_hid;
 
@@ -142,12 +143,18 @@ static volatile bool     sAudioSwitchReq = false; // Core 1 asks Core 0 to pause
 static volatile uint32_t sSpkHoldUntilMs = 0;
 static SemaphoreHandle_t sI2sMutex = nullptr;
 
-static constexpr size_t kMicBlockSamples = 256; // ~10.67 ms @ 24 kHz (93.75 fps)
+static constexpr uint32_t kMicSampleRate = 22050; // Exact native Beat This! Live rate
+static constexpr size_t kMicBlockSamples = 256;   // ~11.6 ms @ 22.05 kHz (86 fps for FFT)
 static int16_t sMicBuf[3][kMicBlockSamples];
 static uint8_t sMicBufIdx = 0;
 static bool    sMicPrimed = false;
 static volatile uint16_t sMicPeakLive = 0;
 static volatile uint32_t sMicFrameCount = 0;
+static volatile bool     sBleAudioStream = false;
+static ImaAdpcmEncoder   sAdpcmEnc;
+static int16_t           sBleAudioFifo[1024];
+static size_t            sBleAudioFifoLen = 0;
+static uint16_t          sBleAudioSeq = 0;
 
 static constexpr size_t kPcmChunkSamples = 512; // ~10.67 ms @ 48 kHz
 static constexpr size_t kPcmRingSlots    = 16;  // ~170 ms ring buffer
@@ -191,7 +198,7 @@ static void switchToMic() {
         M5.Speaker.end();
     }
     auto micCfg = M5.Mic.config();
-    micCfg.sample_rate = 24000;
+    micCfg.sample_rate = kMicSampleRate;
     micCfg.over_sampling = 1;
     micCfg.magnification = 16;
     micCfg.dma_buf_count = 6;
@@ -203,6 +210,8 @@ static void switchToMic() {
         sMicBufIdx = 0;
         sMicFrameCount = 0;
         sMicPeakLive = 0;
+        sBleAudioFifoLen = 0;
+        sAdpcmEnc.reset();
     } else {
         sMicPeakLive = 0xFFFF; // Signal MIC BEGIN FAIL on HUD
     }
@@ -282,12 +291,18 @@ static void manageAudioModeCore1(uint32_t now) {
     enum DesiredMode : uint8_t { WANT_OFF = 0, WANT_MIC = 1, WANT_SPK = 2 };
     DesiredMode want = WANT_MIC;
     if (sBleOta.active()) {
+        sBleAudioStream = false;
         want = WANT_OFF;
     } else {
+        if (!sBleSerial.isConnected()) {
+            sBleAudioStream = false;
+        }
         uint8_t pref = sAudioSrcPref;
         bool usbAudioRecent = (sLastAudioMs != 0) && ((now - sLastAudioMs) < 1500);
         bool spkHeld = (sSpkHoldUntilMs != 0) && (static_cast<int32_t>(sSpkHoldUntilMs - now) > 0);
-        if (pref == AUDIO_SRC_SPEAKER) {
+        if (sBleAudioStream) {
+            want = WANT_MIC;
+        } else if (pref == AUDIO_SRC_SPEAKER) {
             want = WANT_SPK;
         } else if (pref == AUDIO_SRC_MIC) {
             want = WANT_MIC;
@@ -348,11 +363,11 @@ static void audioFeedTask(void* param) {
             if (sI2sMutex && xSemaphoreTake(sI2sMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
                 if (sMicActive && !sAudioSwitchReq) {
                     if (!sMicPrimed) {
-                        M5.Mic.record(sMicBuf[0], kMicBlockSamples, 24000, false);
-                        M5.Mic.record(sMicBuf[1], kMicBlockSamples, 24000, false);
+                        M5.Mic.record(sMicBuf[0], kMicBlockSamples, kMicSampleRate, false);
+                        M5.Mic.record(sMicBuf[1], kMicBlockSamples, kMicSampleRate, false);
                         sMicBufIdx = 2;
                         sMicPrimed = true;
-                    } else if (M5.Mic.record(sMicBuf[sMicBufIdx], kMicBlockSamples, 24000, false)) {
+                    } else if (M5.Mic.record(sMicBuf[sMicBufIdx], kMicBlockSamples, kMicSampleRate, false)) {
                         uint8_t doneIdx = (sMicBufIdx + 1) % 3;
                         const int16_t* doneBuf = sMicBuf[doneIdx];
                         int32_t sum = 0;
@@ -367,6 +382,27 @@ static void audioFeedTask(void* param) {
                         sMicPeakLive = static_cast<uint16_t>(pk > 32767 ? 32767 : pk);
                         sMicFrameCount = sMicFrameCount + 1;
                         sSpectrum.pushBlock24k(doneBuf, kMicBlockSamples);
+
+                        // Stream 22.05 kHz IMA-ADPCM (441 samples = 20 ms -> 227 B) to Android for Beat This! Live Zero
+                        if (sBleAudioStream && sBleSerial.isConnected() && !sBleOta.active()) {
+                            if (sBleAudioFifoLen + kMicBlockSamples <= 1024) {
+                                memcpy(sBleAudioFifo + sBleAudioFifoLen, doneBuf, kMicBlockSamples * sizeof(int16_t));
+                                sBleAudioFifoLen += kMicBlockSamples;
+                            }
+                            while (sBleAudioFifoLen >= ImaAdpcmEncoder::kFrameSamples) {
+                                uint8_t adpcmPkt[ImaAdpcmEncoder::kPacketBytes];
+                                sAdpcmEnc.encodePacket(sBleAudioFifo, sBleAudioSeq++, adpcmPkt);
+                                sBleSerial.write(adpcmPkt, sizeof(adpcmPkt));
+                                size_t rem = sBleAudioFifoLen - ImaAdpcmEncoder::kFrameSamples;
+                                if (rem > 0) {
+                                    memmove(sBleAudioFifo, sBleAudioFifo + ImaAdpcmEncoder::kFrameSamples, rem * sizeof(int16_t));
+                                }
+                                sBleAudioFifoLen = rem;
+                            }
+                        } else {
+                            sBleAudioFifoLen = 0;
+                        }
+
                         sMicBufIdx = (sMicBufIdx + 1) % 3;
                     }
                 }
@@ -801,6 +837,13 @@ static void handleHidPacket(const OutPacket& pkt) {
             sSpkHoldUntilMs = 0;
             break;
         }
+        case CMD_SET_BLE_AUDIO: {
+            sBleAudioStream = (d[1] != 0);
+            sBleAudioFifoLen = 0;
+            sBleAudioSeq = 0;
+            sAdpcmEnc.reset();
+            break;
+        }
         case CMD_ENTER_BOOT: {
             if (d[1] == 0xB0 && d[2] == 0x07) {
                 setSpeech("Download Mode...", 0);
@@ -1046,9 +1089,9 @@ static void sendHidTelemetry(uint32_t now) {
         }
     }
 
-    // Also stream over BLE NUS serial at ~10 Hz when a BLE client is connected (paused during BLE OTA)
+    // Also stream over BLE NUS serial at ~10 Hz when a BLE client is connected (paused during BLE OTA / BLE mic audio)
     static uint32_t lastBleTxMs = 0;
-    if (!sBleOta.active() && sBleSerial.isConnected() && (now - lastBleTxMs >= 100)) {
+    if (!sBleOta.active() && !sBleAudioStream && sBleSerial.isConnected() && (now - lastBleTxMs >= 100)) {
         lastBleTxMs = now;
         uint8_t frame[1 + kPayloadSize];
         frame[0] = kVendorMagic;
@@ -1172,7 +1215,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan Mic v0.3.8", 3000);
+    setSpeech("StackChan Live v0.3.9", 3000);
 }
 
 void loop() {
@@ -1237,7 +1280,7 @@ void loop() {
         if (sScreenMode == 1) {
             sViz.drawVisualizerFrame(sAxF, sAyF, sAzF, sSpectrum, sMeasuredFps,
                                      sBleSerial.isConnected(), (bool)USB,
-                                     sMicActive, sMicPeakLive, sMicFrameCount, now);
+                                     sMicActive, sBleAudioStream, sMicPeakLive, sMicFrameCount, now);
         } else {
             // Live lip-sync when USB Audio is actively streaming
             if (now - sLastAudioMs < 180) {

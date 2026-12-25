@@ -67,7 +67,8 @@ public:
     void drawVisualizerFrame(float ax, float ay, float az,
                              const AudioSpectrum256& spec,
                              float fps, bool bleConnected, bool usbMounted,
-                             bool micActive, uint16_t micPeak, uint32_t micFrames,
+                             bool micActive, bool bleAudioStreaming,
+                             uint16_t micPeak, uint32_t micFrames,
                              uint32_t nowMs) {
         if (!_display) return;
 
@@ -96,9 +97,9 @@ public:
             _display->setTextSize(1);
             _display->setCursor(kSpecX, kSpecY - 14);
             if (micActive) {
-                _display->setTextColor(_display->color565(80, 240, 175));
+                _display->setTextColor(bleAudioStreaming ? _display->color565(90, 210, 255) : _display->color565(80, 240, 175));
                 if (micFrames > 0) {
-                    _display->printf("MIC FFT pk:%u", static_cast<unsigned>(micPeak));
+                    _display->printf(bleAudioStreaming ? "MIC->BLE pk:%u" : "MIC FFT pk:%u", static_cast<unsigned>(micPeak));
                 } else {
                     _display->print("MIC FFT (wait...)");
                 }
