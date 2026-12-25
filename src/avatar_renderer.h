@@ -8,6 +8,7 @@ class StackChanAvatar {
 public:
     void begin(LGFX_Device& display) {
         _display = &display;
+        _canvas.setPsram(true);
         _canvas.setColorDepth(16);
         _canvas.createSprite(320, 240);
     }

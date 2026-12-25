@@ -135,6 +135,7 @@ enum AudioSrcPref : uint8_t {
 static volatile uint8_t  sAudioSrcPref = AUDIO_SRC_AUTO;
 static volatile bool     sMicActive = false;
 static volatile bool     sSpkActive = false;
+static volatile bool     sAudioSwitchReq = false; // Core 1 asks Core 0 to pause I2S before switching
 static volatile uint32_t sSpkHoldUntilMs = 0;
 static SemaphoreHandle_t sI2sMutex = nullptr;
 
@@ -273,38 +274,60 @@ static void onUsbAudioEvent(void* arg, esp_event_base_t base, int32_t id, void* 
     }
 }
 
-static void audioFeedTask(void* param) {
-    (void)param;
-    for (;;) {
-        if (sBleOta.active()) {
-            if (sI2sMutex && xSemaphoreTake(sI2sMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
-                pauseAllAudioForOta();
-                xSemaphoreGive(sI2sMutex);
-            }
-            vTaskDelay(pdMS_TO_TICKS(20));
-            continue;
-        }
-
-        uint32_t now = millis();
+// Called from Core 1 (loop) so all M5.In_I2C writes (AW88298/AW9523/ES7210) stay on Core 1!
+static void manageAudioModeCore1(uint32_t now) {
+    enum DesiredMode : uint8_t { WANT_OFF = 0, WANT_MIC = 1, WANT_SPK = 2 };
+    DesiredMode want = WANT_MIC;
+    if (sBleOta.active()) {
+        want = WANT_OFF;
+    } else {
         uint8_t pref = sAudioSrcPref;
         bool usbAudioRecent = (sLastAudioMs != 0) && ((now - sLastAudioMs) < 1500);
         bool spkHeld = (sSpkHoldUntilMs != 0) && (static_cast<int32_t>(sSpkHoldUntilMs - now) > 0);
-
-        bool wantSpeaker = false;
         if (pref == AUDIO_SRC_SPEAKER) {
-            wantSpeaker = true;
+            want = WANT_SPK;
         } else if (pref == AUDIO_SRC_MIC) {
-            wantSpeaker = false;
+            want = WANT_MIC;
         } else {
-            // AUTO: use Mic by default, switch to Speaker while USB audio or explicit chime plays
-            wantSpeaker = usbAudioRecent || spkHeld;
+            want = (usbAudioRecent || spkHeld) ? WANT_SPK : WANT_MIC;
+        }
+    }
+
+    bool alreadyMatches = (want == WANT_OFF && !sMicActive && !sSpkActive) ||
+                          (want == WANT_MIC &&  sMicActive && !sSpkActive) ||
+                          (want == WANT_SPK && !sMicActive &&  sSpkActive);
+    if (alreadyMatches) {
+        sAudioSwitchReq = false;
+        return;
+    }
+
+    // Signal Core 0 I2S worker to yield the mutex cleanly, then perform I2C + I2S handoff on Core 1
+    sAudioSwitchReq = true;
+    if (sI2sMutex && xSemaphoreTake(sI2sMutex, pdMS_TO_TICKS(25)) == pdTRUE) {
+        if (want == WANT_OFF) {
+            pauseAllAudioForOta();
+        } else if (want == WANT_SPK) {
+            switchToSpeaker();
+        } else {
+            switchToMic();
+        }
+        sAudioSwitchReq = false;
+        xSemaphoreGive(sI2sMutex);
+    }
+}
+
+static void audioFeedTask(void* param) {
+    (void)param;
+    for (;;) {
+        if (sAudioSwitchReq || sBleOta.active() || (!sSpkActive && !sMicActive)) {
+            vTaskDelay(pdMS_TO_TICKS(5));
+            continue;
         }
 
-        if (wantSpeaker) {
+        if (sSpkActive) {
             bool fed = false;
-            if (sI2sMutex && xSemaphoreTake(sI2sMutex, pdMS_TO_TICKS(20)) == pdTRUE) {
-                if (!sSpkActive) switchToSpeaker();
-                while (sSpkActive && sPcmReadSlot != sPcmWriteSlot && M5.Speaker.isPlaying(0) < 2) {
+            if (sI2sMutex && xSemaphoreTake(sI2sMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+                while (sSpkActive && !sAudioSwitchReq && sPcmReadSlot != sPcmWriteSlot && M5.Speaker.isPlaying(0) < 2) {
                     uint32_t rIdx = sPcmReadSlot % kPcmRingSlots;
                     if (M5.Speaker.playRaw(sPcmRing[rIdx], kPcmChunkSamples, 48000, false, 1, 0, false)) {
                         sPcmReadSlot = sPcmReadSlot + 1;
@@ -316,28 +339,19 @@ static void audioFeedTask(void* param) {
                 xSemaphoreGive(sI2sMutex);
             }
             vTaskDelay(pdMS_TO_TICKS(fed ? 1 : 4));
-        } else {
+        } else if (sMicActive) {
             // Discard stale USB PCM slots while in Mic mode
             sPcmReadSlot = sPcmWriteSlot;
-            if (!sMicActive) {
-                if (sI2sMutex && xSemaphoreTake(sI2sMutex, pdMS_TO_TICKS(20)) == pdTRUE) {
-                    switchToMic();
-                    xSemaphoreGive(sI2sMutex);
-                }
-            }
-            if (sMicActive) {
-                // Triple-buffered synchronous capture: queue next buffer; once both internal
-                // M5.Mic slots are busy, record() blocks ~10.67 ms until the oldest buffer finishes.
-                if (!sMicPrimed) {
-                    M5.Mic.record(sMicBuf[0], kMicBlockSamples, 24000, false);
-                    M5.Mic.record(sMicBuf[1], kMicBlockSamples, 24000, false);
-                    sMicBufIdx = 2;
-                    sMicPrimed = true;
-                } else {
-                    if (M5.Mic.record(sMicBuf[sMicBufIdx], kMicBlockSamples, 24000, false)) {
-                        uint8_t doneIdx = (sMicBufIdx + 1) % 3; // Completed 2 steps ago, guaranteed untouched
+            if (sI2sMutex && xSemaphoreTake(sI2sMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+                if (sMicActive && !sAudioSwitchReq) {
+                    if (!sMicPrimed) {
+                        M5.Mic.record(sMicBuf[0], kMicBlockSamples, 24000, false);
+                        M5.Mic.record(sMicBuf[1], kMicBlockSamples, 24000, false);
+                        sMicBufIdx = 2;
+                        sMicPrimed = true;
+                    } else if (M5.Mic.record(sMicBuf[sMicBufIdx], kMicBlockSamples, 24000, false)) {
+                        uint8_t doneIdx = (sMicBufIdx + 1) % 3;
                         const int16_t* doneBuf = sMicBuf[doneIdx];
-                        // Compute AC peak (around block mean) for live diagnostic readout
                         int32_t sum = 0;
                         for (size_t i = 0; i < kMicBlockSamples; ++i) sum += doneBuf[i];
                         int32_t mean = sum / static_cast<int32_t>(kMicBlockSamples);
@@ -351,13 +365,11 @@ static void audioFeedTask(void* param) {
                         sMicFrameCount = sMicFrameCount + 1;
                         sSpectrum.pushBlock24k(doneBuf, kMicBlockSamples);
                         sMicBufIdx = (sMicBufIdx + 1) % 3;
-                    } else {
-                        vTaskDelay(pdMS_TO_TICKS(5));
                     }
                 }
-            } else {
-                vTaskDelay(pdMS_TO_TICKS(25));
+                xSemaphoreGive(sI2sMutex);
             }
+            vTaskDelay(pdMS_TO_TICKS(1));
         }
     }
 }
@@ -1151,7 +1163,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan Mic v0.3.6", 3000);
+    setSpeech("StackChan Mic v0.3.7", 3000);
 }
 
 void loop() {
@@ -1160,6 +1172,7 @@ void loop() {
 
     // Fast dedicated path during BLE OTA so flash writes & BLE RX run at full speed
     pollBleSerial(now);
+    manageAudioModeCore1(now);
     if (sBleOta.active()) {
         if (sBleOta.tick(now) && sScreenMode == 1) {
             sViz.enterVisualizerMode();

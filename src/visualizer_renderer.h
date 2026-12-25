@@ -14,12 +14,16 @@ public:
 
     void begin(LGFX_Device& display) {
         _display = &display;
+        _imuSpr.setPsram(true);
         _imuSpr.setColorDepth(16);
         _imuSpr.createSprite(kImuW, kImuH);
+        _specSpr.setPsram(true);
         _specSpr.setColorDepth(16);
         _specSpr.createSprite(kSpecW, kSpecH);
+        _hudSpr.setPsram(true);
         _hudSpr.setColorDepth(16);
         _hudSpr.createSprite(320, 26);
+        _footSpr.setPsram(true);
         _footSpr.setColorDepth(16);
         _footSpr.createSprite(304, 24);
     }
