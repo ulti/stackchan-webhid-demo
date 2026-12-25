@@ -176,7 +176,7 @@
 <body>
 
 <header>
-  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.3.4</span></h1>
+  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.3.5</span></h1>
   <div class="row">
     <button id="btnConnectBle" class="primary">Connect BLE</button>
     <button id="btnConnectUsb">WebUSB</button>
@@ -332,7 +332,7 @@
 
 <!-- Firmware Flasher & Download -->
 <div class="card">
-  <h2><span>Firmware Flasher (v0.3.4 · BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
+  <h2><span>Firmware Flasher (v0.3.5 · BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
   <div class="row" style="margin-bottom:8px">
     <button id="btnFlashBle" class="primary" onclick="flashViaBleOta()" disabled title="Wireless OTA update over BLE (requires v0.3.2+)">⚡ Flash via BLE OTA</button>
     <button id="btnBootMode" onclick="enterBootloader()" disabled title="Reboot StackChan into Download Mode over USB/BLE">Reboot to Download Mode</button>
@@ -533,7 +533,7 @@ $('btnConnectBle').addEventListener('click', async () => {
             bleOtaAckResolver = null;
             fn({ respType, status, written });
           }
-        } else if (magic === VENDOR_MAGIC) { // Telemetry frame (32 bytes)
+        } else if (!bleOtaRunning && magic === VENDOR_MAGIC) { // Telemetry frame (32 bytes)
           if (off + 1 + PAYLOAD_LEN > combined.length) break;
           const payload = combined.slice(off + 1, off + 1 + PAYLOAD_LEN);
           parseTelemetry(new DataView(payload.buffer));
@@ -1432,26 +1432,26 @@ function calcCrc32(bytes) {
   return (crc ^ 0xFFFFFFFF) >>> 0;
 }
 
-async function bleWriteRaw(buf) {
+async function bleWriteRaw(buf, withResponse = false) {
   if (!bleRxChar || !bleDev?.gatt?.connected) throw new Error('BLE not connected');
   // Wait for any normal queued control writes to drain
   while (bleTxBusy) await new Promise(r => setTimeout(r, 5));
-  try {
-    if (bleRxChar.writeValueWithoutResponse) {
-      await bleRxChar.writeValueWithoutResponse(buf);
+  const writeOne = async (sub) => {
+    if (!withResponse && bleRxChar.writeValueWithoutResponse) {
+      await bleRxChar.writeValueWithoutResponse(sub);
+    } else if (bleRxChar.writeValueWithResponse) {
+      await bleRxChar.writeValueWithResponse(sub);
     } else {
-      await bleRxChar.writeValue(buf);
+      await bleRxChar.writeValue(sub);
     }
+  };
+  try {
+    await writeOne(buf);
   } catch (e) {
     // Fallback to 20-byte chunks if phone negotiated tiny MTU
     if (buf.length > 20) {
       for (let off = 0; off < buf.length; off += 20) {
-        const sub = buf.subarray(off, Math.min(off + 20, buf.length));
-        if (bleRxChar.writeValueWithoutResponse) {
-          await bleRxChar.writeValueWithoutResponse(sub);
-        } else {
-          await bleRxChar.writeValue(sub);
-        }
+        await writeOne(buf.subarray(off, Math.min(off + 20, buf.length)));
       }
     } else {
       throw e;
@@ -1506,7 +1506,8 @@ async function flashViaBleOta() {
 
     const total = fwBytes.length;
     const crc = calcCrc32(fwBytes);
-    flashLog(`Image: ${(total / 1024).toFixed(1)} KB | CRC32: 0x${crc.toString(16).padStart(8, '0')}\nStarting BLE OTA...\n`, true);
+    bleRxStash = new Uint8Array(0);
+    flashLog(`Image: ${(total / 1024).toFixed(1)} KB | CRC32: 0x${crc.toString(16).padStart(8, '0')}\nSending OTA_BEGIN...\n`, true);
 
     // 1. OTA_BEGIN
     const beginPkt = new Uint8Array(10);
@@ -1516,15 +1517,16 @@ async function flashViaBleOta() {
     bdv.setUint32(6, crc, true);
 
     let ackP = waitBleOtaAck(8000);
-    await bleWriteRaw(beginPkt);
+    await bleWriteRaw(beginPkt, true);
     const beginAck = await ackP;
     if (beginAck.respType !== 0x81 || beginAck.status !== 0) {
       throw new Error(`OTA_BEGIN rejected (status=${beginAck.status})`);
     }
+    flashLog('OTA_BEGIN accepted! Streaming chunks over BLE...\n', true);
 
-    // 2. Stream 180-byte chunks with flow-control SYNC ACK every 16 chunks (~2.8 KB)
+    // 2. Stream 180-byte chunks with flow-control SYNC ACK every 8 chunks (~1.44 KB)
     const CHUNK = 180;
-    const WINDOW = 16;
+    const WINDOW = 8;
     let seq = 0;
     let offset = 0;
     let inWindow = 0;
@@ -1538,7 +1540,7 @@ async function flashViaBleOta() {
       pkt[4] = len & 0xFF; pkt[5] = (len >> 8) & 0xFF;
       pkt.set(fwBytes.subarray(offset, offset + len), 6);
 
-      await bleWriteRaw(pkt);
+      await bleWriteRaw(pkt, false);
       offset += len;
       seq++;
       inWindow++;
@@ -1549,7 +1551,7 @@ async function flashViaBleOta() {
         syncPkt[0] = 0x4F; syncPkt[1] = 0x03;
         new DataView(syncPkt.buffer).setUint32(2, offset, true);
         ackP = waitBleOtaAck(8000);
-        await bleWriteRaw(syncPkt);
+        await bleWriteRaw(syncPkt, true);
         const syncAck = await ackP;
         if (syncAck.respType !== 0x82 || syncAck.status !== 0 || syncAck.written !== offset) {
           throw new Error(`Sync mismatch at ${offset} (device has ${syncAck.written}, status=${syncAck.status})`);
@@ -1559,6 +1561,8 @@ async function flashViaBleOta() {
         const kbps = (offset / 1024 / elapsedSec).toFixed(1);
         $('flashBar').style.width = pct + '%';
         $('flashStatus').textContent = `BLE OTA ${pct}% (${kbps} KB/s)`;
+      } else {
+        await new Promise(r => setTimeout(r, 4));
       }
     }
 
@@ -1568,7 +1572,7 @@ async function flashViaBleOta() {
     endPkt[0] = 0x4F; endPkt[1] = 0x04;
     new DataView(endPkt.buffer).setUint32(2, crc, true);
     ackP = waitBleOtaAck(10000);
-    await bleWriteRaw(endPkt);
+    await bleWriteRaw(endPkt, true);
     const endAck = await ackP;
     if (endAck.respType !== 0x83 || endAck.status !== 0) {
       throw new Error(`OTA_END failed (status=${endAck.status})`);

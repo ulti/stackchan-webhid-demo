@@ -26,6 +26,12 @@ public:
     }
 
     bool active() const { return _active; }
+    bool wantsBytes(uint32_t nowMs) {
+        if (!_active && _state != ST_IDLE && (nowMs - _lastRxMs > 1000)) {
+            _state = ST_IDLE;
+        }
+        return _active || (_state != ST_IDLE);
+    }
 
     // Feed a single byte starting at 0x4F (or subsequent bytes while parsing an OTA frame).
     // Returns true if the byte was consumed by OTA.

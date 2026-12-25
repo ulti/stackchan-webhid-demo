@@ -348,7 +348,7 @@ static void audioFeedTask(void* param) {
                             if (d > pk) pk = d;
                         }
                         sMicPeakLive = static_cast<uint16_t>(pk > 32767 ? 32767 : pk);
-                        sMicFrameCount++;
+                        sMicFrameCount = sMicFrameCount + 1;
                         sSpectrum.pushBlock24k(doneBuf, kMicBlockSamples);
                         sMicBufIdx = (sMicBufIdx + 1) % 3;
                     } else {
@@ -1050,8 +1050,8 @@ static void pollBleSerial(uint32_t now) {
         if (b < 0) break;
         uint8_t byteVal = static_cast<uint8_t>(b);
 
-        // Route OTA packets (0x4F) or any bytes while OTA is active to BleOtaReceiver
-        if (rxPos == 0 && (sBleOta.active() || byteVal == BleOtaReceiver::kMagic)) {
+        // Route OTA packets (0x4F) or any bytes while an OTA frame or session is active
+        if (rxPos == 0 && (sBleOta.wantsBytes(now) || byteVal == BleOtaReceiver::kMagic)) {
             if (sBleOta.feedByte(byteVal, now)) continue;
         }
 
@@ -1151,7 +1151,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan Mic v0.3.4", 3000);
+    setSpeech("StackChan Mic v0.3.5", 3000);
 }
 
 void loop() {
