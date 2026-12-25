@@ -63,7 +63,8 @@ public:
     void drawVisualizerFrame(float ax, float ay, float az,
                              const AudioSpectrum256& spec,
                              float fps, bool bleConnected, bool usbMounted,
-                             bool micActive, uint32_t nowMs) {
+                             bool micActive, uint16_t micPeak, uint32_t micFrames,
+                             uint32_t nowMs) {
         if (!_display) return;
 
         // Record 3D tip in trail ring
@@ -81,22 +82,29 @@ public:
         _imuSpr.pushSprite(_display, kImuX, kImuY);
         _specSpr.pushSprite(_display, kSpecX, kSpecY);
 
-        // Update spectrum source title only when it changes
-        int micFlag = micActive ? 1 : 0;
-        if (micFlag != _lastSpecMic) {
-            _lastSpecMic = micFlag;
-            _display->fillRect(kSpecX, kSpecY - 16, kSpecW, 12, _display->color565(8, 12, 22));
-            _display->setTextSize(1);
-            _display->setCursor(kSpecX, kSpecY - 14);
-            _display->setTextColor(micActive ? _display->color565(80, 240, 175) : _display->color565(255, 130, 210));
-            _display->print(micActive ? "60Hz MIC FFT (LIVE)" : "60Hz USB SPK FFT");
-        }
-
-        // Refresh top FPS/HUD bar at 4 Hz (minimal SPI cost)
+        // Refresh top FPS/HUD bar + live spectrum source/peak label at 4 Hz (minimal SPI cost)
         if (nowMs - _lastHudMs >= 250) {
             _lastHudMs = nowMs;
             renderHud(fps, bleConnected, usbMounted, "VIZ");
             _hudSpr.pushSprite(_display, 0, 0);
+
+            _display->fillRect(kSpecX, kSpecY - 16, kSpecW, 12, _display->color565(8, 12, 22));
+            _display->setTextSize(1);
+            _display->setCursor(kSpecX, kSpecY - 14);
+            if (micActive) {
+                _display->setTextColor(_display->color565(80, 240, 175));
+                if (micFrames > 0) {
+                    _display->printf("MIC FFT pk:%u", static_cast<unsigned>(micPeak));
+                } else {
+                    _display->print("MIC FFT (wait...)");
+                }
+            } else if (micPeak == 0xFFFF) {
+                _display->setTextColor(_display->color565(255, 80, 90));
+                _display->print("MIC BEGIN FAIL");
+            } else {
+                _display->setTextColor(_display->color565(255, 130, 210));
+                _display->print("USB SPK FFT");
+            }
         }
 
         // Refresh numeric XYZ readout at 10 Hz

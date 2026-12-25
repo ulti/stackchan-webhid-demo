@@ -127,9 +127,9 @@ public:
                 float tilt = 1.0f + 0.06f * static_cast<float>(b);
                 float norm;
                 if (isMic) {
-                    float gated = maxMag - 0.055f;
+                    float gated = maxMag - 0.012f;
                     if (gated < 0.0f) gated = 0.0f;
-                    norm = log1pf(gated * 1.45f * tilt) / 2.9f;
+                    norm = log1pf(gated * 3.8f * tilt) / 2.6f;
                 } else {
                     norm = log1pf(maxMag * 0.45f * tilt) / 3.2f;
                 }

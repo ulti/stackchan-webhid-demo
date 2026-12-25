@@ -139,7 +139,11 @@ static volatile uint32_t sSpkHoldUntilMs = 0;
 static SemaphoreHandle_t sI2sMutex = nullptr;
 
 static constexpr size_t kMicBlockSamples = 256; // ~10.67 ms @ 24 kHz (93.75 fps)
-static int16_t sMicBuf[2][kMicBlockSamples];
+static int16_t sMicBuf[3][kMicBlockSamples];
+static uint8_t sMicBufIdx = 0;
+static bool    sMicPrimed = false;
+static volatile uint16_t sMicPeakLive = 0;
+static volatile uint32_t sMicFrameCount = 0;
 
 static constexpr size_t kPcmChunkSamples = 512; // ~10.67 ms @ 48 kHz
 static constexpr size_t kPcmRingSlots    = 16;  // ~170 ms ring buffer
@@ -154,21 +158,11 @@ static volatile bool sAudioStreaming = false;
 static float sManualMouthOpen = 0.0f;
 static uint8_t sBeepVolPct = 45; // Half default beep volume (0..100%)
 
-static void onMicBufferReady(void* args, void* data, size_t len) {
-    (void)args;
-    if (!sMicActive || !data || len == 0) return;
-    auto* pcm = static_cast<int16_t*>(data);
-    sSpectrum.pushBlock24k(pcm, len);
-    // Re-queue this buffer immediately for gapless 24 kHz capture
-    if (sMicActive) {
-        M5.Mic.record(pcm, len);
-    }
-}
-
 static void switchToSpeaker() {
     if (sSpkActive) return;
     if (sMicActive) {
         sMicActive = false;
+        sMicPrimed = false;
         M5.Mic.end();
     }
     M5.Speaker.end();
@@ -195,21 +189,25 @@ static void switchToMic() {
     auto micCfg = M5.Mic.config();
     micCfg.sample_rate = 24000;
     micCfg.over_sampling = 1;
-    micCfg.magnification = 4;
+    micCfg.magnification = 8;
     micCfg.dma_buf_count = 6;
-    micCfg.dma_buf_len = 256;
+    micCfg.dma_buf_len = 128;
     M5.Mic.config(micCfg);
-    M5.Mic.setBufferReleaseCallback(nullptr, onMicBufferReady);
     if (M5.Mic.begin()) {
         sMicActive = true;
-        M5.Mic.record(sMicBuf[0], kMicBlockSamples, 24000, false);
-        M5.Mic.record(sMicBuf[1], kMicBlockSamples, 24000, false);
+        sMicPrimed = false;
+        sMicBufIdx = 0;
+        sMicFrameCount = 0;
+        sMicPeakLive = 0;
+    } else {
+        sMicPeakLive = 0xFFFF; // Signal MIC BEGIN FAIL on HUD
     }
 }
 
 static void pauseAllAudioForOta() {
     if (sMicActive) {
         sMicActive = false;
+        sMicPrimed = false;
         M5.Mic.end();
     }
     if (sSpkActive) {
@@ -245,8 +243,12 @@ static void onUsbAudioData(void* data, uint16_t len) {
             float lvl = static_cast<float>(sPcmPeakAcc) / 14000.0f;
             if (lvl > 1.0f) lvl = 1.0f;
             sAudioLevel = sAudioLevel * 0.45f + lvl * 0.55f;
+            // Only treat non-silent USB PCM as active playback so idle OS zero-streams
+            // do not prevent AUTO mode from switching back to the built-in microphone!
+            if (sPcmPeakAcc > 32) {
+                sLastAudioMs = millis();
+            }
             sPcmPeakAcc = 0;
-            sLastAudioMs = millis();
 
             sPcmFillPos = 0;
             uint32_t nextW = sPcmWriteSlot + 1;
@@ -317,17 +319,45 @@ static void audioFeedTask(void* param) {
         } else {
             // Discard stale USB PCM slots while in Mic mode
             sPcmReadSlot = sPcmWriteSlot;
-            if (sI2sMutex && xSemaphoreTake(sI2sMutex, pdMS_TO_TICKS(20)) == pdTRUE) {
-                if (!sMicActive) {
+            if (!sMicActive) {
+                if (sI2sMutex && xSemaphoreTake(sI2sMutex, pdMS_TO_TICKS(20)) == pdTRUE) {
                     switchToMic();
-                } else if (!M5.Mic.isRecording()) {
-                    // Recover capture if both buffers ever drained
+                    xSemaphoreGive(sI2sMutex);
+                }
+            }
+            if (sMicActive) {
+                // Triple-buffered synchronous capture: queue next buffer; once both internal
+                // M5.Mic slots are busy, record() blocks ~10.67 ms until the oldest buffer finishes.
+                if (!sMicPrimed) {
                     M5.Mic.record(sMicBuf[0], kMicBlockSamples, 24000, false);
                     M5.Mic.record(sMicBuf[1], kMicBlockSamples, 24000, false);
+                    sMicBufIdx = 2;
+                    sMicPrimed = true;
+                } else {
+                    if (M5.Mic.record(sMicBuf[sMicBufIdx], kMicBlockSamples, 24000, false)) {
+                        uint8_t doneIdx = (sMicBufIdx + 1) % 3; // Completed 2 steps ago, guaranteed untouched
+                        const int16_t* doneBuf = sMicBuf[doneIdx];
+                        // Compute AC peak (around block mean) for live diagnostic readout
+                        int32_t sum = 0;
+                        for (size_t i = 0; i < kMicBlockSamples; ++i) sum += doneBuf[i];
+                        int32_t mean = sum / static_cast<int32_t>(kMicBlockSamples);
+                        int32_t pk = 0;
+                        for (size_t i = 0; i < kMicBlockSamples; ++i) {
+                            int32_t d = doneBuf[i] - mean;
+                            if (d < 0) d = -d;
+                            if (d > pk) pk = d;
+                        }
+                        sMicPeakLive = static_cast<uint16_t>(pk > 32767 ? 32767 : pk);
+                        sMicFrameCount++;
+                        sSpectrum.pushBlock24k(doneBuf, kMicBlockSamples);
+                        sMicBufIdx = (sMicBufIdx + 1) % 3;
+                    } else {
+                        vTaskDelay(pdMS_TO_TICKS(5));
+                    }
                 }
-                xSemaphoreGive(sI2sMutex);
+            } else {
+                vTaskDelay(pdMS_TO_TICKS(25));
             }
-            vTaskDelay(pdMS_TO_TICKS(15));
         }
     }
 }
@@ -1121,7 +1151,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan Mic v0.3.3", 3000);
+    setSpeech("StackChan Mic v0.3.4", 3000);
 }
 
 void loop() {
@@ -1171,7 +1201,9 @@ void loop() {
         sSpectrum.update(now);
 
         if (sScreenMode == 1) {
-            sViz.drawVisualizerFrame(sAxF, sAyF, sAzF, sSpectrum, sMeasuredFps, sBleSerial.isConnected(), (bool)USB, sMicActive, now);
+            sViz.drawVisualizerFrame(sAxF, sAyF, sAzF, sSpectrum, sMeasuredFps,
+                                     sBleSerial.isConnected(), (bool)USB,
+                                     sMicActive, sMicPeakLive, sMicFrameCount, now);
         } else {
             // Live lip-sync when USB Audio is actively streaming
             if (now - sLastAudioMs < 180) {
