@@ -126,6 +126,7 @@ static XmasTreeRenderer sXmas;
 static uint8_t sScreenMode = 3; // 0=Face, 1=60Hz Viz, 2=Combo, 3=Christmas Tree (default for Christmas Eve!)
 static float sMeasuredFps = 60.0f;
 static float sAxF = 0.0f, sAyF = 0.0f, sAzF = 1.0f;
+static float sGxF = 0.0f, sGyF = 0.0f, sGzF = 0.0f;
 static bool sVendorPeerActive = false;
 static constexpr uint8_t kVendorMagic = 0x53; // 'S' sync byte for 32-byte WebUSB bulk frames
 
@@ -958,7 +959,7 @@ static void updatePetBehaviors(uint32_t now) {
         sScreenY = -1;
     }
 
-    // 3. IMU accel read (60 Hz) & shake detection
+    // 3. IMU accel + gyro read (60 Hz) & shake detection
     static uint32_t lastImuUs = 0;
     if (micros() - lastImuUs >= 15000u) {
         lastImuUs = micros();
@@ -968,11 +969,15 @@ static void updatePetBehaviors(uint32_t now) {
             sAxMg = static_cast<int16_t>(ax * 1000.0f);
             sAyMg = static_cast<int16_t>(ay * 1000.0f);
             sAzMg = static_cast<int16_t>(az * 1000.0f);
+            float gx = 0, gy = 0, gz = 0;
+            if (M5.Imu.getGyro(&gx, &gy, &gz)) {
+                sGxF = gx; sGyF = gy; sGzF = gz;
+            }
             float mag = sqrtf(ax * ax + ay * ay + az * az);
             if (fabsf(mag - 1.0f) > 0.85f && now > sShakeUntilMs) {
                 sShakeUntilMs = now + 2600;
                 sLastInteractionMs = now;
-                if (sPetMode) {
+                if (sPetMode && sScreenMode != 3) {
                     setTemporaryMood(EXPR_DIZZY, 2800);
                     sLedEffect = LED_RAINBOW;
                     playSoundPreset(SND_SURPRISED);
@@ -1254,7 +1259,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("Merry Xmas! v0.4.2", 3000);
+    setSpeech("Merry Xmas! v0.4.3", 3000);
 }
 
 void loop() {
@@ -1319,7 +1324,7 @@ void loop() {
 
         if (sScreenMode == 3) {
             sXmas.drawFrame(sLufs.lufs(), sLufs.energy(), sMeasuredFps,
-                            sBleSerial.isConnected(), (bool)USB, sBleAudioStream, now);
+                            sAxF, sAyF, sAzF, sGxF, sGyF, sGzF, now);
         } else if (sScreenMode == 1) {
             sViz.drawVisualizerFrame(sAxF, sAyF, sAzF, sSpectrum, sMeasuredFps,
                                      sBleSerial.isConnected(), (bool)USB,
