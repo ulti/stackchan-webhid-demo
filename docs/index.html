@@ -176,7 +176,7 @@
 <body>
 
 <header>
-  <h1><span class="dot" id="statusDot"></span> StackChan USB <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.2.2</span></h1>
+  <h1><span class="dot" id="statusDot"></span> StackChan USB <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.3.0</span></h1>
   <div class="row">
     <button id="btnConnectUsb" class="primary">Connect WebUSB</button>
     <button id="btnConnect">Connect WebHID</button>
@@ -208,7 +208,12 @@
 
 <!-- Face & Speech -->
 <div class="card">
-  <h2><span>Face & Expressions</span><span id="affectionLabel">Affection: 50%</span></h2>
+  <h2><span>Screen Mode, Face &amp; Expressions</span><span id="affectionLabel">Affection: 50%</span></h2>
+  <div class="grid-3" style="margin-bottom:10px" id="modeButtons">
+    <button data-mode="1" class="active" onclick="setScreenMode(1)">📊 60Hz Viz</button>
+    <button data-mode="0" onclick="setScreenMode(0)">🙂 Face</button>
+    <button data-mode="2" onclick="setScreenMode(2)">✨ Combo</button>
+  </div>
   <div class="grid-4" style="margin-bottom:10px" id="exprButtons">
     <button data-expr="0" class="active">😐 Neutral</button>
     <button data-expr="1">😊 Happy</button>
@@ -321,7 +326,7 @@
 
 <!-- Firmware Flasher & Download -->
 <div class="card">
-  <h2><span>Firmware Flasher (v0.2.2 · ESP32-S3 · 0x0)</span><span id="flashStatus">Ready</span></h2>
+  <h2><span>Firmware Flasher (v0.3.0 · ESP32-S3 · 0x0)</span><span id="flashStatus">Ready</span></h2>
   <div class="row" style="margin-bottom:8px">
     <button id="btnBootMode" onclick="enterBootloader()" disabled title="Reboot StackChan into Download Mode over USB">Reboot to Download Mode</button>
   </div>
@@ -716,6 +721,13 @@ $('mouthSlider').addEventListener('input', e => {
 
 function sendExpr() {
   sendOut(new Uint8Array([0x04, curExpr, curMouth, 0, 0]));
+}
+
+function setScreenMode(mode) {
+  document.querySelectorAll('#modeButtons button').forEach(b => {
+    b.classList.toggle('active', parseInt(b.dataset.mode, 10) === mode);
+  });
+  sendOut(new Uint8Array([0x0E, mode]));
 }
 
 function sendSpeech() {

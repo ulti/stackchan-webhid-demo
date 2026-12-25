@@ -28,7 +28,7 @@ public:
         uint32_t nowMs = 0;
     };
 
-    void draw(const State& s) {
+    void draw(const State& s, bool pushNow = true) {
         if (!_display) return;
 
         // Background color subtly tints with mood
@@ -83,8 +83,13 @@ public:
             drawSpeechBubble(s.speech);
         }
 
-        _canvas.pushSprite(_display, 0, 0);
+        if (pushNow) {
+            _canvas.pushSprite(_display, 0, 0);
+        }
     }
+
+    LGFX_Sprite& canvas() { return _canvas; }
+    void push() { if (_display) _canvas.pushSprite(_display, 0, 0); }
 
 private:
     LGFX_Device* _display = nullptr;

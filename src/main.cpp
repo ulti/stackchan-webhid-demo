@@ -17,6 +17,8 @@ uint32_t tud_vendor_n_read(uint8_t idx, void* buffer, uint32_t bufsize);
 
 #include "hid_protocol.h"
 #include "avatar_renderer.h"
+#include "audio_fft.h"
+#include "visualizer_renderer.h"
 
 using namespace sc_hid;
 
@@ -106,6 +108,11 @@ public:
 static StackChanWebHID sWebHid;
 static USBVendor sVendor;
 static USBAudioCard sAudio(48000, UAC_BPS_16, UAC_SPK_STEREO, UAC_MIC_NONE);
+static AudioSpectrum256 sSpectrum;
+static StackChanVisualizer sViz;
+static uint8_t sScreenMode = 1; // 0=Face, 1=60Hz 3D Accel+Spectrum Viz, 2=Combo
+static float sMeasuredFps = 60.0f;
+static float sAxF = 0.0f, sAyF = 0.0f, sAzF = 1.0f;
 static bool sVendorPeerActive = false;
 static constexpr uint8_t kVendorMagic = 0x53; // 'S' sync byte for 32-byte WebUSB bulk frames
 
@@ -138,7 +145,9 @@ static void onUsbAudioData(void* data, uint16_t len) {
         if (absVal > sPcmPeakAcc) sPcmPeakAcc = absVal;
 
         uint32_t wIdx = sPcmWriteSlot % kPcmRingSlots;
-        sPcmRing[wIdx][sPcmFillPos++] = static_cast<int16_t>(mono);
+        int16_t mono16 = static_cast<int16_t>(mono);
+        sPcmRing[wIdx][sPcmFillPos++] = mono16;
+        sSpectrum.pushSample48k(mono16);
 
         if (sPcmFillPos >= kPcmChunkSamples) {
             // Update lip-sync envelope (~0.0 .. 1.0)
@@ -579,6 +588,14 @@ static void handleHidPacket(const OutPacket& pkt) {
             }
             break;
         }
+        case CMD_SET_SCREEN_MODE: {
+            uint8_t m = d[1] % 3;
+            sScreenMode = m;
+            if (sScreenMode == 1) {
+                sViz.enterVisualizerMode();
+            }
+            break;
+        }
         case CMD_ENTER_BOOT: {
             if (d[1] == 0xB0 && d[2] == 0x07) {
                 setSpeech("Download Mode...", 0);
@@ -631,14 +648,20 @@ static void updatePetBehaviors(uint32_t now) {
         sLatchedGesture = 0;
     }
 
-    // 2. Screen touch -> eyes follow finger!
+    // 2. Screen touch -> tap top bar (y < 32) cycles Face / 60Hz Viz / Combo; otherwise eyes follow finger!
     if (M5.Touch.getCount() > 0) {
         auto t = M5.Touch.getDetail(0);
         sScreenTouched = true;
         sScreenX = t.x;
         sScreenY = t.y;
         sLastInteractionMs = now;
-        if (sPetMode) {
+        if (t.wasPressed() && t.y < 32) {
+            sScreenMode = (sScreenMode + 1) % 3;
+            if (sScreenMode == 1) {
+                sViz.enterVisualizerMode();
+            }
+            playSoundPreset(SND_TONE, 740, 40);
+        } else if (sPetMode && sScreenMode != 1) {
             sFace.gazeX = constrain((t.x - 160.0f) / 140.0f, -1.0f, 1.0f);
             sFace.gazeY = constrain((t.y - 120.0f) / 100.0f, -1.0f, 1.0f);
             if (t.wasPressed()) {
@@ -652,21 +675,26 @@ static void updatePetBehaviors(uint32_t now) {
         sScreenY = -1;
     }
 
-    // 3. IMU shake detection
-    float ax = 0, ay = 0, az = 1.0f;
-    if (M5.Imu.getAccel(&ax, &ay, &az)) {
-        sAxMg = static_cast<int16_t>(ax * 1000.0f);
-        sAyMg = static_cast<int16_t>(ay * 1000.0f);
-        sAzMg = static_cast<int16_t>(az * 1000.0f);
-        float mag = sqrtf(ax * ax + ay * ay + az * az);
-        if (fabsf(mag - 1.0f) > 0.85f && now > sShakeUntilMs) {
-            sShakeUntilMs = now + 2600;
-            sLastInteractionMs = now;
-            if (sPetMode) {
-                setTemporaryMood(EXPR_DIZZY, 2800);
-                sLedEffect = LED_RAINBOW;
-                playSoundPreset(SND_SURPRISED);
-                setSpeech("Whoa, dizzy!!", 2600);
+    // 3. IMU accel read (60 Hz) & shake detection
+    static uint32_t lastImuUs = 0;
+    if (micros() - lastImuUs >= 15000u) {
+        lastImuUs = micros();
+        float ax = 0, ay = 0, az = 1.0f;
+        if (M5.Imu.getAccel(&ax, &ay, &az)) {
+            sAxF = ax; sAyF = ay; sAzF = az;
+            sAxMg = static_cast<int16_t>(ax * 1000.0f);
+            sAyMg = static_cast<int16_t>(ay * 1000.0f);
+            sAzMg = static_cast<int16_t>(az * 1000.0f);
+            float mag = sqrtf(ax * ax + ay * ay + az * az);
+            if (fabsf(mag - 1.0f) > 0.85f && now > sShakeUntilMs) {
+                sShakeUntilMs = now + 2600;
+                sLastInteractionMs = now;
+                if (sPetMode) {
+                    setTemporaryMood(EXPR_DIZZY, 2800);
+                    sLedEffect = LED_RAINBOW;
+                    playSoundPreset(SND_SURPRISED);
+                    setSpeech("Whoa, dizzy!!", 2600);
+                }
             }
         }
     }
@@ -883,20 +911,32 @@ void setup() {
 
     xTaskCreatePinnedToCore(audioFeedTask, "audio_feed", 4096, nullptr, 2, nullptr, 0);
 
+    sSpectrum.begin();
     sAvatar.begin(M5StackChan.Display());
+    sViz.begin(M5StackChan.Display());
+    if (sScreenMode == 1) {
+        sViz.enterVisualizerMode();
+    }
     sLastInteractionMs = millis();
 
     // Gentle home pose & startup chime
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan Audio v0.2.2", 3000);
+    setSpeech("StackChan Viz v0.3.0", 3000);
 }
 
 void loop() {
     uint32_t now = millis();
+    uint32_t nowUs = micros();
 
-    M5StackChan.update();
+    // Poll M5 (display touch) every loop; throttle body Si12T touch I2C to 25 Hz during 60 Hz Viz
+    M5.update();
+    static uint32_t lastTouchI2cMs = 0;
+    if (sScreenMode != 1 || now - lastTouchI2cMs >= 40) {
+        lastTouchI2cMs = now;
+        M5StackChan.TouchSensor.update();
+    }
 
     // Process incoming WebHID commands
     OutPacket pkt;
@@ -912,25 +952,55 @@ void loop() {
     updateAnimation(now);
     updateLeds(now);
 
-    // Render face at ~30 fps
-    static uint32_t lastFrameMs = 0;
-    if (now - lastFrameMs >= 33) {
-        lastFrameMs = now;
-        // Live lip-sync when USB Audio is actively streaming
-        if (now - sLastAudioMs < 180) {
-            sFace.mouthOpen = sAudioLevel;
+    // Frame-paced rendering: 60 Hz (16667 us) in Visualizer Mode, ~30 Hz in Face/Combo Mode
+    static uint32_t lastFrameUs = 0;
+    static uint32_t fpsCount = 0;
+    static uint32_t fpsWindowMs = 0;
+    const uint32_t framePeriodUs = (sScreenMode == 1) ? 16667u : 33333u;
+
+    if (nowUs - lastFrameUs >= framePeriodUs) {
+        lastFrameUs = nowUs;
+        sSpectrum.update(now);
+
+        if (sScreenMode == 1) {
+            sViz.drawVisualizerFrame(sAxF, sAyF, sAzF, sSpectrum, sMeasuredFps, (bool)USB, now);
         } else {
-            sAudioLevel *= 0.7f;
-            sFace.mouthOpen = (sAudioLevel > 0.03f) ? sAudioLevel : sManualMouthOpen;
+            // Live lip-sync when USB Audio is actively streaming
+            if (now - sLastAudioMs < 180) {
+                sFace.mouthOpen = sAudioLevel;
+            } else {
+                sAudioLevel *= 0.7f;
+                sFace.mouthOpen = (sAudioLevel > 0.03f) ? sAudioLevel : sManualMouthOpen;
+            }
+            sFace.hidConnected = (bool)USB;
+            sFace.usbBeginOk = sUsbBeginOk;
+            sFace.hidDescReq = sDescRequested;
+            sFace.petMode = sPetMode;
+            sFace.nowMs = now;
+            if (sScreenMode == 2) {
+                sAvatar.draw(sFace, false);
+                sViz.drawComboOverlay(sAvatar.canvas(), sAxF, sAyF, sAzF, sSpectrum, sMeasuredFps);
+                sAvatar.push();
+            } else {
+                sAvatar.draw(sFace, true);
+            }
         }
-        sFace.hidConnected = (bool)USB;
-        sFace.usbBeginOk = sUsbBeginOk;
-        sFace.hidDescReq = sDescRequested;
-        sFace.petMode = sPetMode;
-        sFace.nowMs = now;
-        sAvatar.draw(sFace);
+
+        fpsCount++;
+        if (now - fpsWindowMs >= 500) {
+            sMeasuredFps = (fpsCount * 1000.0f) / static_cast<float>(now - fpsWindowMs);
+            fpsCount = 0;
+            fpsWindowMs = now;
+        }
     }
 
     sendHidTelemetry(now);
-    delay(4);
+    // Keep FreeRTOS IDLE watchdog fed while hitting exact 60 Hz pacing
+    uint32_t elapsedUs = micros() - lastFrameUs;
+    if (elapsedUs + 1500u < framePeriodUs) {
+        vTaskDelay(1);
+    } else {
+        static uint8_t idleDiv = 0;
+        if ((++idleDiv & 0x0F) == 0) vTaskDelay(1);
+    }
 }
