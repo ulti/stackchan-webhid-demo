@@ -803,6 +803,16 @@ static void handleHidPacket(const OutPacket& pkt) {
             uint8_t beatsPerBar  = d[5]; // 0 = meter not locked yet (nod facing forward)
             sBeatStep++;
 
+            // Notify Christmas Tree beat-chase lights (Red -> Green -> Yellow -> Blue -> Red!)
+            sXmas.onBeat(isDownbeat, beatInBar, beatsPerBar, now);
+
+            // In Christmas Tree mode, skip servo movement so the onboard mic hears only the music
+            // (manual touchpad panning still works anytime for snowglobe momentum!)
+            if (sScreenMode == 3) {
+                sAnimCount = 0;
+                break;
+            }
+
             // Subtle target yaw:
             // - While beatsPerBar < 2 (or Head Bob style): face straight forward (yaw = 0)
             // - Once 2 full measures are locked: sweep left (+yaw) on beat 0 to right (-yaw) on last beat
@@ -838,13 +848,8 @@ static void handleHidPacket(const OutPacket& pkt) {
             sAnimBuf[1] = {targetYaw, upPitch,  upSpd,  160};
             sAnimCount = 2;
 
-            // Notify Christmas Tree beat-chase lights (Red -> Green -> Yellow -> Blue -> Red!)
-            sXmas.onBeat(isDownbeat, beatInBar, beatsPerBar, now);
-
-            // Beat-synced LED pulse & happy eyes on downbeat (Xmas mode LEDs smoothly follow star glow in updateLeds)
-            if (sScreenMode == 3) {
-                // Keep LEDs calm green -> warm yellow glow tied to the star topper
-            } else if (isDownbeat) {
+            // Beat-synced LED pulse & happy eyes on downbeat
+            if (isDownbeat) {
                 sLedR = 255; sLedG = 60; sLedB = 180; sLedEffect = LED_SOLID;
                 M5StackChan.showRgbColor(255, 60, 180);
                 setTemporaryMood(EXPR_HAPPY, 900);
@@ -904,7 +909,7 @@ static void updatePetBehaviors(uint32_t now) {
         sLatchedGesture = ts.wasSwipedForward() ? 2 : 3;
         sGestureLatchUntilMs = now + 600;
         sLastInteractionMs = now;
-        if (sPetMode) {
+        if (sPetMode && sScreenMode != 3) {
             if (sFace.affection < 100) sFace.affection = min<uint8_t>(100, sFace.affection + 5);
             setTemporaryMood(EXPR_LOVE, 3500);
             sLedR = 255; sLedG = 80; sLedB = 140; sLedEffect = LED_BREATHE;
@@ -916,7 +921,7 @@ static void updatePetBehaviors(uint32_t now) {
         sLatchedGesture = 1;
         sGestureLatchUntilMs = now + 600;
         sLastInteractionMs = now;
-        if (sPetMode) {
+        if (sPetMode && sScreenMode != 3) {
             if (sFace.affection < 100) sFace.affection = min<uint8_t>(100, sFace.affection + 2);
             setTemporaryMood(EXPR_HAPPY, 2500);
             sLedR = 255; sLedG = 190; sLedB = 60; sLedEffect = LED_BREATHE;
@@ -1004,7 +1009,7 @@ static void updatePetBehaviors(uint32_t now) {
                 sProxBaseline = sProxBaseline * 0.96f + static_cast<float>(sProxRaw) * 0.04f;
             }
             bool isNear = sProxWasNear ? (delta > 120.0f) : (delta > 280.0f);
-            if (isNear && !sProxWasNear && sPetMode && now >= sProxCooldownUntilMs) {
+            if (isNear && !sProxWasNear && sPetMode && sScreenMode != 3 && now >= sProxCooldownUntilMs) {
                 sProxCooldownUntilMs = now + 6000;
                 sLastInteractionMs = now;
                 if (sFace.expr == EXPR_SLEEPY || sFace.expr == EXPR_NEUTRAL) {
@@ -1030,7 +1035,7 @@ static void updatePetBehaviors(uint32_t now) {
         sFace.speech[0] = '\0';
     }
 
-    if (sPetMode) {
+    if (sPetMode && sScreenMode != 3) {
         // Get sleepy after 45s idle
         if (now - sLastInteractionMs > 45000 && sFace.expr == EXPR_NEUTRAL) {
             sFace.expr = EXPR_SLEEPY;
@@ -1259,7 +1264,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("Merry Xmas! v0.4.3", 3000);
+    setSpeech("Merry Xmas! v0.4.4", 3000);
 }
 
 void loop() {
