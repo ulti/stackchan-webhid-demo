@@ -23,6 +23,8 @@ uint32_t tud_vendor_n_read(uint8_t idx, void* buffer, uint32_t bufsize);
 #include "visualizer_renderer.h"
 #include "ble_ota.h"
 #include "ima_adpcm.h"
+#include "lufs_meter.h"
+#include "xmas_tree_renderer.h"
 
 using namespace sc_hid;
 
@@ -119,7 +121,9 @@ static volatile uint16_t sBlePeerHandle = 0;
 static volatile uint32_t sBleConnectMs = 0;
 static AudioSpectrum256 sSpectrum;
 static StackChanVisualizer sViz;
-static uint8_t sScreenMode = 1; // 0=Face, 1=60Hz 3D Accel+Spectrum Viz, 2=Combo
+static LufsMeter sLufs;
+static XmasTreeRenderer sXmas;
+static uint8_t sScreenMode = 3; // 0=Face, 1=60Hz Viz, 2=Combo, 3=Christmas Tree (default for Christmas Eve!)
 static float sMeasuredFps = 60.0f;
 static float sAxF = 0.0f, sAyF = 0.0f, sAzF = 1.0f;
 static bool sVendorPeerActive = false;
@@ -249,6 +253,7 @@ static void onUsbAudioData(void* data, uint16_t len) {
         sPcmRing[wIdx][sPcmFillPos++] = mono16;
         if (feedSpecFromUsb) {
             sSpectrum.pushSample48k(mono16);
+            sLufs.pushSample48k(mono16);
         }
 
         if (sPcmFillPos >= kPcmChunkSamples) {
@@ -382,6 +387,7 @@ static void audioFeedTask(void* param) {
                         sMicPeakLive = static_cast<uint16_t>(pk > 32767 ? 32767 : pk);
                         sMicFrameCount = sMicFrameCount + 1;
                         sSpectrum.pushBlock24k(doneBuf, kMicBlockSamples);
+                        sLufs.pushBlock22k(doneBuf, kMicBlockSamples);
 
                         // Stream 22.05 kHz IMA-ADPCM (441 samples = 20 ms -> 227 B) to Android for Beat This! Live Zero
                         if (sBleAudioStream && sBleSerial.isConnected() && !sBleOta.active()) {
@@ -626,8 +632,36 @@ static void hsvToRgb(uint8_t h, uint8_t s, uint8_t v, uint8_t& r, uint8_t& g, ui
 
 static void updateLeds(uint32_t now) {
     static uint32_t lastLedMs = 0;
-    if (now - lastLedMs < 60) return;
+    if (now - lastLedMs < 55) return;
     lastLedMs = now;
+
+    // In Christmas Tree mode, sync StackChan's 12 physical RGB body LEDs with the tree lights!
+    if (sScreenMode == 3 && sLedEffect != LED_OFF) {
+        float energy = sLufs.energy();
+        if (sXmas.beatChaseActive(now)) {
+            auto c = sXmas.currentBeatRgb();
+            float br = 0.25f + 0.55f * energy;
+            M5StackChan.showRgbColor(
+                static_cast<uint8_t>(c.r * br),
+                static_cast<uint8_t>(c.g * br),
+                static_cast<uint8_t>(c.b * br));
+        } else {
+            // Classic R/G/Y/B twinkling around the 12 LEDs, twinkling faster & brighter with LUFS!
+            float speed = 0.0025f + energy * 0.011f;
+            for (uint8_t i = 0; i < 12; ++i) {
+                const auto& c = XmasTreeRenderer::kPalette[i & 3];
+                float w = 0.5f + 0.5f * sinf(now * speed + i * 1.15f);
+                float br = 0.08f + w * (0.22f + 0.50f * energy);
+                M5StackChan.setRgbColor(
+                    i,
+                    static_cast<uint8_t>(c.r * br),
+                    static_cast<uint8_t>(c.g * br),
+                    static_cast<uint8_t>(c.b * br));
+            }
+            M5StackChan.refreshRgb();
+        }
+        return;
+    }
 
     if (sLedEffect == LED_OFF) {
         return;
@@ -811,8 +845,15 @@ static void handleHidPacket(const OutPacket& pkt) {
             sAnimBuf[1] = {targetYaw, upPitch,  upSpd,  160};
             sAnimCount = 2;
 
+            // Notify Christmas Tree beat-chase lights (Red -> Green -> Yellow -> Blue -> Red!)
+            sXmas.onBeat(isDownbeat, beatInBar, beatsPerBar, now);
+
             // Beat-synced LED pulse & happy eyes on downbeat
-            if (isDownbeat) {
+            if (sScreenMode == 3) {
+                auto c = sXmas.currentBeatRgb();
+                sLedR = c.r; sLedG = c.g; sLedB = c.b; sLedEffect = LED_SOLID;
+                M5StackChan.showRgbColor(c.r / 2, c.g / 2, c.b / 2);
+            } else if (isDownbeat) {
                 sLedR = 255; sLedG = 60; sLedB = 180; sLedEffect = LED_SOLID;
                 M5StackChan.showRgbColor(255, 60, 180);
                 setTemporaryMood(EXPR_HAPPY, 900);
@@ -825,10 +866,12 @@ static void handleHidPacket(const OutPacket& pkt) {
             break;
         }
         case CMD_SET_SCREEN_MODE: {
-            uint8_t m = d[1] % 3;
+            uint8_t m = d[1] % 4;
             sScreenMode = m;
             if (sScreenMode == 1) {
                 sViz.enterVisualizerMode();
+            } else if (sScreenMode == 3) {
+                sXmas.enterXmasMode();
             }
             break;
         }
@@ -904,12 +947,14 @@ static void updatePetBehaviors(uint32_t now) {
         sScreenY = t.y;
         sLastInteractionMs = now;
         if (t.wasPressed() && t.y < 32) {
-            sScreenMode = (sScreenMode + 1) % 3;
+            sScreenMode = (sScreenMode + 1) % 4;
             if (sScreenMode == 1) {
                 sViz.enterVisualizerMode();
+            } else if (sScreenMode == 3) {
+                sXmas.enterXmasMode();
             }
             playSoundPreset(SND_TONE, 740, 40);
-        } else if (sPetMode && sScreenMode != 1) {
+        } else if (sPetMode && sScreenMode != 1 && sScreenMode != 3) {
             sFace.gazeX = constrain((t.x - 160.0f) / 140.0f, -1.0f, 1.0f);
             sFace.gazeY = constrain((t.y - 120.0f) / 100.0f, -1.0f, 1.0f);
             if (t.wasPressed()) {
@@ -1202,10 +1247,14 @@ void setup() {
     sBleOta.begin(M5StackChan.Display(), sBleSerial);
 
     sSpectrum.begin();
+    sLufs.begin();
     sAvatar.begin(M5StackChan.Display());
     sViz.begin(M5StackChan.Display());
+    sXmas.begin(M5StackChan.Display());
     if (sScreenMode == 1) {
         sViz.enterVisualizerMode();
+    } else if (sScreenMode == 3) {
+        sXmas.enterXmasMode();
     }
 
     xTaskCreatePinnedToCore(audioFeedTask, "audio_feed", 4096, nullptr, 2, nullptr, 0);
@@ -1215,7 +1264,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan Live v0.3.9", 3000);
+    setSpeech("Merry Xmas! v0.4.0", 3000);
 }
 
 void loop() {
@@ -1236,8 +1285,9 @@ void loop() {
     pollBleSerial(now);
     manageAudioModeCore1(now);
     if (sBleOta.active()) {
-        if (sBleOta.tick(now) && sScreenMode == 1) {
-            sViz.enterVisualizerMode();
+        if (sBleOta.tick(now)) {
+            if (sScreenMode == 1) sViz.enterVisualizerMode();
+            else if (sScreenMode == 3) sXmas.enterXmasMode();
         }
         if (sBleSerial.available() == 0) {
             vTaskDelay(1);
@@ -1245,10 +1295,10 @@ void loop() {
         return;
     }
 
-    // Poll M5 (display touch) every loop; throttle body Si12T touch I2C to 25 Hz during 60 Hz Viz
+    // Poll M5 (display touch) every loop; throttle body Si12T touch I2C to 25 Hz during 60 Hz modes
     M5.update();
     static uint32_t lastTouchI2cMs = 0;
-    if (sScreenMode != 1 || now - lastTouchI2cMs >= 40) {
+    if ((sScreenMode != 1 && sScreenMode != 3) || now - lastTouchI2cMs >= 40) {
         lastTouchI2cMs = now;
         M5StackChan.TouchSensor.update();
     }
@@ -1267,17 +1317,20 @@ void loop() {
     updateAnimation(now);
     updateLeds(now);
 
-    // Frame-paced rendering: 60 Hz (16667 us) in Visualizer Mode, ~30 Hz in Face/Combo Mode
+    // Frame-paced rendering: 60 Hz (16667 us) in Viz/Xmas Modes, ~30 Hz in Face/Combo Mode
     static uint32_t lastFrameUs = 0;
     static uint32_t fpsCount = 0;
     static uint32_t fpsWindowMs = 0;
-    const uint32_t framePeriodUs = (sScreenMode == 1) ? 16667u : 33333u;
+    const uint32_t framePeriodUs = (sScreenMode == 1 || sScreenMode == 3) ? 16667u : 33333u;
 
     if (nowUs - lastFrameUs >= framePeriodUs) {
         lastFrameUs = nowUs;
         sSpectrum.update(now);
 
-        if (sScreenMode == 1) {
+        if (sScreenMode == 3) {
+            sXmas.drawFrame(sLufs.lufs(), sLufs.energy(), sMeasuredFps,
+                            sBleSerial.isConnected(), (bool)USB, sBleAudioStream, now);
+        } else if (sScreenMode == 1) {
             sViz.drawVisualizerFrame(sAxF, sAyF, sAzF, sSpectrum, sMeasuredFps,
                                      sBleSerial.isConnected(), (bool)USB,
                                      sMicActive, sBleAudioStream, sMicPeakLive, sMicFrameCount, now);
