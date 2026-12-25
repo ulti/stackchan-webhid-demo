@@ -50,18 +50,20 @@ public:
         _display->print(")");
 
         _display->setCursor(kSpecX, kSpecY - 14);
-        _display->print("60Hz FFT SPECTRUM");
+        _display->print("60Hz MIC FFT");
 
         _trailCount = 0;
         _trailHead = 0;
         _lastHudMs = 0;
         _lastFootMs = 0;
+        _lastSpecMic = -1;
     }
 
     // Called at 60 Hz in Visualizer Mode
     void drawVisualizerFrame(float ax, float ay, float az,
                              const AudioSpectrum256& spec,
-                             float fps, bool usbMounted, uint32_t nowMs) {
+                             float fps, bool bleConnected, bool usbMounted,
+                             bool micActive, uint32_t nowMs) {
         if (!_display) return;
 
         // Record 3D tip in trail ring
@@ -79,10 +81,21 @@ public:
         _imuSpr.pushSprite(_display, kImuX, kImuY);
         _specSpr.pushSprite(_display, kSpecX, kSpecY);
 
+        // Update spectrum source title only when it changes
+        int micFlag = micActive ? 1 : 0;
+        if (micFlag != _lastSpecMic) {
+            _lastSpecMic = micFlag;
+            _display->fillRect(kSpecX, kSpecY - 16, kSpecW, 12, _display->color565(8, 12, 22));
+            _display->setTextSize(1);
+            _display->setCursor(kSpecX, kSpecY - 14);
+            _display->setTextColor(micActive ? _display->color565(80, 240, 175) : _display->color565(255, 130, 210));
+            _display->print(micActive ? "60Hz MIC FFT (LIVE)" : "60Hz USB SPK FFT");
+        }
+
         // Refresh top FPS/HUD bar at 4 Hz (minimal SPI cost)
         if (nowMs - _lastHudMs >= 250) {
             _lastHudMs = nowMs;
-            renderHud(fps, usbMounted, "VIZ");
+            renderHud(fps, bleConnected, usbMounted, "VIZ");
             _hudSpr.pushSprite(_display, 0, 0);
         }
 
@@ -142,6 +155,7 @@ private:
     int _trailCount = 0;
     uint32_t _lastHudMs = 0;
     uint32_t _lastFootMs = 0;
+    int _lastSpecMic = -1;
 
     struct Pt2 { int x, y; float z; };
 
@@ -286,17 +300,21 @@ private:
         }
     }
 
-    void renderHud(float fps, bool usbMounted, const char* label) {
+    void renderHud(float fps, bool bleConnected, bool usbMounted, const char* label) {
         _hudSpr.fillSprite(_hudSpr.color565(8, 12, 22));
-        uint16_t col = usbMounted ? _hudSpr.color565(60, 230, 140) : _hudSpr.color565(130, 145, 170);
+        bool anyConn = bleConnected || usbMounted;
+        uint16_t col = bleConnected ? _hudSpr.color565(90, 210, 255)
+                     : (usbMounted ? _hudSpr.color565(60, 230, 140)
+                                   : _hudSpr.color565(130, 145, 170));
         _hudSpr.fillCircle(12, 13, 5, col);
         _hudSpr.setTextSize(1);
         _hudSpr.setTextColor(col);
         _hudSpr.setCursor(22, 9);
-        _hudSpr.print(usbMounted ? "USB OK" : "USB");
+        _hudSpr.print(bleConnected ? "BLE OK" : (usbMounted ? "USB OK" : "IDLE"));
+        (void)anyConn;
 
         _hudSpr.setTextColor(_hudSpr.color565(76, 201, 240));
-        _hudSpr.setCursor(122, 9);
+        _hudSpr.setCursor(116, 9);
         _hudSpr.print(label);
         _hudSpr.print(" (tap top)");
 

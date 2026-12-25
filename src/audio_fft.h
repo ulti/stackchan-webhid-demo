@@ -46,9 +46,33 @@ public:
         _inBuf[wb][_writePos++] = s;
         if (_writePos >= kN) {
             _writePos = 0;
+            _frameIsMic[wb] = false;
             _readyBuf = wb;
             _writeBuf = wb ^ 1;
             _hasNewFrame = true;
+        }
+    }
+
+    // Called from M5.Mic capture callback with a 24 kHz mono block (typically 256 samples)
+    inline void pushBlock24k(const int16_t* samples, size_t count) {
+        if (!samples || count == 0) return;
+        // Remove DC bias across the incoming block so low FFT bins stay clean
+        int32_t sum = 0;
+        for (size_t i = 0; i < count; ++i) sum += samples[i];
+        float mean = static_cast<float>(sum) / static_cast<float>(count);
+
+        uint8_t wb = _writeBuf;
+        for (size_t i = 0; i < count; ++i) {
+            float s = (static_cast<float>(samples[i]) - mean) * (1.0f / 32768.0f);
+            _inBuf[wb][_writePos++] = s;
+            if (_writePos >= kN) {
+                _writePos = 0;
+                _frameIsMic[wb] = true;
+                _readyBuf = wb;
+                wb ^= 1;
+                _writeBuf = wb;
+                _hasNewFrame = true;
+            }
         }
     }
 
@@ -59,6 +83,7 @@ public:
             _hasNewFrame = false;
             _lastFrameMs = nowMs;
             uint8_t rb = _readyBuf;
+            bool isMic = _frameIsMic[rb];
 
             // Window & bit-reverse load
             for (size_t i = 0; i < kN; ++i) {
@@ -98,9 +123,16 @@ public:
                     float m = sqrtf(_re[k] * _re[k] + _im[k] * _im[k]);
                     if (m > maxMag) maxMag = m;
                 }
-                // Log compression + slight treble tilt so high bands look lively
+                // Log compression + treble tilt (with gentle noise gate in mic mode)
                 float tilt = 1.0f + 0.06f * static_cast<float>(b);
-                float norm = log1pf(maxMag * 0.45f * tilt) / 3.2f;
+                float norm;
+                if (isMic) {
+                    float gated = maxMag - 0.055f;
+                    if (gated < 0.0f) gated = 0.0f;
+                    norm = log1pf(gated * 1.45f * tilt) / 2.9f;
+                } else {
+                    norm = log1pf(maxMag * 0.45f * tilt) / 3.2f;
+                }
                 if (norm > 1.0f) norm = 1.0f;
                 if (norm < 0.0f) norm = 0.0f;
 
@@ -141,6 +173,7 @@ private:
     uint8_t _bandEdge[kBands + 1] = {};
 
     float _inBuf[2][kN] = {};
+    volatile bool _frameIsMic[2] = {false, false};
     volatile uint8_t _writeBuf = 0;
     volatile uint8_t _readyBuf = 0;
     volatile bool _hasNewFrame = false;

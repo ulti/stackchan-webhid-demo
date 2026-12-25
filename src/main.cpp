@@ -13,6 +13,7 @@ uint32_t tud_vendor_n_read(uint8_t idx, void* buffer, uint32_t bufsize);
 }
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
+#include <freertos/semphr.h>
 #include <cmath>
 #include <cstring>
 
@@ -121,8 +122,25 @@ static bool sVendorPeerActive = false;
 static constexpr uint8_t kVendorMagic = 0x53; // 'S' sync byte for 32-byte WebUSB bulk frames
 
 // ============================================================================
-// System USB Audio Speaker (48 kHz 16-bit Stereo -> Mono I2S + Live Lip-Sync)
+// Half-Duplex I2S_NUM_1 Audio Manager: Built-in ES7210 Mic <-> AW88298 Speaker
+// CoreS3/StackChan shares I2S_NUM_1 between M5.Mic and M5.Speaker.
+// Default (AUDIO_SRC_AUTO): Mic feeds the 60 Hz FFT spectrum continuously, and
+// hands I2S to Speaker whenever USB Audio streams or an explicit chime plays.
 // ============================================================================
+enum AudioSrcPref : uint8_t {
+    AUDIO_SRC_AUTO    = 0, // Mic default, auto-switch to Speaker for USB Audio / explicit chimes
+    AUDIO_SRC_MIC     = 1, // Built-in ES7210 Mic always owns I2S_NUM_1
+    AUDIO_SRC_SPEAKER = 2, // Speaker always owns I2S_NUM_1 (USB Audio + chimes)
+};
+static volatile uint8_t  sAudioSrcPref = AUDIO_SRC_AUTO;
+static volatile bool     sMicActive = false;
+static volatile bool     sSpkActive = false;
+static volatile uint32_t sSpkHoldUntilMs = 0;
+static SemaphoreHandle_t sI2sMutex = nullptr;
+
+static constexpr size_t kMicBlockSamples = 256; // ~10.67 ms @ 24 kHz (93.75 fps)
+static int16_t sMicBuf[2][kMicBlockSamples];
+
 static constexpr size_t kPcmChunkSamples = 512; // ~10.67 ms @ 48 kHz
 static constexpr size_t kPcmRingSlots    = 16;  // ~170 ms ring buffer
 static int16_t sPcmRing[kPcmRingSlots][kPcmChunkSamples];
@@ -134,6 +152,72 @@ static volatile float sAudioLevel = 0.0f;
 static volatile uint32_t sLastAudioMs = 0;
 static volatile bool sAudioStreaming = false;
 static float sManualMouthOpen = 0.0f;
+static uint8_t sBeepVolPct = 45; // Half default beep volume (0..100%)
+
+static void onMicBufferReady(void* args, void* data, size_t len) {
+    (void)args;
+    if (!sMicActive || !data || len == 0) return;
+    auto* pcm = static_cast<int16_t*>(data);
+    sSpectrum.pushBlock24k(pcm, len);
+    // Re-queue this buffer immediately for gapless 24 kHz capture
+    if (sMicActive) {
+        M5.Mic.record(pcm, len);
+    }
+}
+
+static void switchToSpeaker() {
+    if (sSpkActive) return;
+    if (sMicActive) {
+        sMicActive = false;
+        M5.Mic.end();
+    }
+    M5.Speaker.end();
+    auto spkCfg = M5.Speaker.config();
+    spkCfg.sample_rate = 48000;
+    spkCfg.dma_buf_count = 8;
+    spkCfg.dma_buf_len = 256;
+    M5.Speaker.config(spkCfg);
+    if (M5.Speaker.begin()) {
+        M5.Speaker.setVolume(210);
+        M5.Speaker.setChannelVolume(0, 255); // USB Speaker audio at full channel gain
+        M5.Speaker.setChannelVolume(1, static_cast<uint8_t>((sBeepVolPct * 255) / 100)); // Beeps/chimes
+        sSpkActive = true;
+    }
+}
+
+static void switchToMic() {
+    if (sMicActive) return;
+    if (sSpkActive) {
+        sSpkActive = false;
+        M5.Speaker.stop();
+        M5.Speaker.end();
+    }
+    auto micCfg = M5.Mic.config();
+    micCfg.sample_rate = 24000;
+    micCfg.over_sampling = 1;
+    micCfg.magnification = 4;
+    micCfg.dma_buf_count = 6;
+    micCfg.dma_buf_len = 256;
+    M5.Mic.config(micCfg);
+    M5.Mic.setBufferReleaseCallback(nullptr, onMicBufferReady);
+    if (M5.Mic.begin()) {
+        sMicActive = true;
+        M5.Mic.record(sMicBuf[0], kMicBlockSamples, 24000, false);
+        M5.Mic.record(sMicBuf[1], kMicBlockSamples, 24000, false);
+    }
+}
+
+static void pauseAllAudioForOta() {
+    if (sMicActive) {
+        sMicActive = false;
+        M5.Mic.end();
+    }
+    if (sSpkActive) {
+        sSpkActive = false;
+        M5.Speaker.stop();
+        M5.Speaker.end();
+    }
+}
 
 static void onUsbAudioData(void* data, uint16_t len) {
     if (!data || len < 4) return;
@@ -142,6 +226,7 @@ static void onUsbAudioData(void* data, uint16_t len) {
 
     const int16_t* samples = static_cast<const int16_t*>(data);
     size_t stereoFrames = len / 4; // 2 channels * 2 bytes
+    bool feedSpecFromUsb = (sAudioSrcPref != AUDIO_SRC_MIC) && !sMicActive;
 
     for (size_t i = 0; i < stereoFrames; ++i) {
         int32_t mono = (static_cast<int32_t>(samples[i * 2]) + static_cast<int32_t>(samples[i * 2 + 1])) >> 1;
@@ -151,7 +236,9 @@ static void onUsbAudioData(void* data, uint16_t len) {
         uint32_t wIdx = sPcmWriteSlot % kPcmRingSlots;
         int16_t mono16 = static_cast<int16_t>(mono);
         sPcmRing[wIdx][sPcmFillPos++] = mono16;
-        sSpectrum.pushSample48k(mono16);
+        if (feedSpecFromUsb) {
+            sSpectrum.pushSample48k(mono16);
+        }
 
         if (sPcmFillPos >= kPcmChunkSamples) {
             // Update lip-sync envelope (~0.0 .. 1.0)
@@ -187,17 +274,61 @@ static void onUsbAudioEvent(void* arg, esp_event_base_t base, int32_t id, void* 
 static void audioFeedTask(void* param) {
     (void)param;
     for (;;) {
-        bool fed = false;
-        while (sPcmReadSlot != sPcmWriteSlot && M5.Speaker.isPlaying(0) < 2) {
-            uint32_t rIdx = sPcmReadSlot % kPcmRingSlots;
-            if (M5.Speaker.playRaw(sPcmRing[rIdx], kPcmChunkSamples, 48000, false, 1, 0, false)) {
-                sPcmReadSlot = sPcmReadSlot + 1;
-                fed = true;
-            } else {
-                break;
+        if (sBleOta.active()) {
+            if (sI2sMutex && xSemaphoreTake(sI2sMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+                pauseAllAudioForOta();
+                xSemaphoreGive(sI2sMutex);
             }
+            vTaskDelay(pdMS_TO_TICKS(20));
+            continue;
         }
-        vTaskDelay(pdMS_TO_TICKS(fed ? 1 : 3));
+
+        uint32_t now = millis();
+        uint8_t pref = sAudioSrcPref;
+        bool usbAudioRecent = (sLastAudioMs != 0) && ((now - sLastAudioMs) < 1500);
+        bool spkHeld = (sSpkHoldUntilMs != 0) && (static_cast<int32_t>(sSpkHoldUntilMs - now) > 0);
+
+        bool wantSpeaker = false;
+        if (pref == AUDIO_SRC_SPEAKER) {
+            wantSpeaker = true;
+        } else if (pref == AUDIO_SRC_MIC) {
+            wantSpeaker = false;
+        } else {
+            // AUTO: use Mic by default, switch to Speaker while USB audio or explicit chime plays
+            wantSpeaker = usbAudioRecent || spkHeld;
+        }
+
+        if (wantSpeaker) {
+            bool fed = false;
+            if (sI2sMutex && xSemaphoreTake(sI2sMutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+                if (!sSpkActive) switchToSpeaker();
+                while (sSpkActive && sPcmReadSlot != sPcmWriteSlot && M5.Speaker.isPlaying(0) < 2) {
+                    uint32_t rIdx = sPcmReadSlot % kPcmRingSlots;
+                    if (M5.Speaker.playRaw(sPcmRing[rIdx], kPcmChunkSamples, 48000, false, 1, 0, false)) {
+                        sPcmReadSlot = sPcmReadSlot + 1;
+                        fed = true;
+                    } else {
+                        break;
+                    }
+                }
+                xSemaphoreGive(sI2sMutex);
+            }
+            vTaskDelay(pdMS_TO_TICKS(fed ? 1 : 4));
+        } else {
+            // Discard stale USB PCM slots while in Mic mode
+            sPcmReadSlot = sPcmWriteSlot;
+            if (sI2sMutex && xSemaphoreTake(sI2sMutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+                if (!sMicActive) {
+                    switchToMic();
+                } else if (!M5.Mic.isRecording()) {
+                    // Recover capture if both buffers ever drained
+                    M5.Mic.record(sMicBuf[0], kMicBlockSamples, 24000, false);
+                    M5.Mic.record(sMicBuf[1], kMicBlockSamples, 24000, false);
+                }
+                xSemaphoreGive(sI2sMutex);
+            }
+            vTaskDelay(pdMS_TO_TICKS(15));
+        }
     }
 }
 
@@ -242,7 +373,6 @@ static bool sPetMode = true;
 static bool sTorqueOn = true;
 static uint8_t sLedEffect = LED_BREATHE;
 static uint8_t sLedR = 40, sLedG = 140, sLedB = 255;
-static uint8_t sBeepVolPct = 45; // Half default beep volume (0..100%)
 static uint8_t sBeatStep = 0;
 static uint8_t sSeq = 0;
 
@@ -328,9 +458,22 @@ static void playSoundPreset(uint8_t preset, uint16_t customFreq = 0, uint16_t cu
 
 static void updateAudio(uint32_t now) {
     if (sNoteIdx < sNoteCount && now >= sNextNoteMs) {
-        const auto& n = sNoteBuf[sNoteIdx++];
-        M5.Speaker.tone(n.freq, n.durMs, 1); // Channel 1 so chimes mix with USB audio on channel 0
-        sNextNoteMs = now + n.delayAfterMs;
+        if (!sSpkActive) {
+            // Wait briefly if speaker is being activated, otherwise drop when in Mic mode
+            if (sSpkHoldUntilMs != 0 && static_cast<int32_t>(sSpkHoldUntilMs - now) > 0) {
+                return;
+            }
+            sNoteIdx = sNoteCount;
+            return;
+        }
+        if (sI2sMutex && xSemaphoreTake(sI2sMutex, 0) == pdTRUE) {
+            if (sSpkActive) {
+                const auto& n = sNoteBuf[sNoteIdx++];
+                M5.Speaker.tone(n.freq, n.durMs, 1); // Channel 1 so chimes mix with USB audio on channel 0
+                sNextNoteMs = now + n.delayAfterMs;
+            }
+            xSemaphoreGive(sI2sMutex);
+        }
     }
 }
 
@@ -504,6 +647,9 @@ static void handleHidPacket(const OutPacket& pkt) {
             uint16_t freq = read_u16(d + 1);
             uint16_t dur  = read_u16(d + 3);
             uint8_t preset = d[5];
+            if (sAudioSrcPref != AUDIO_SRC_MIC) {
+                sSpkHoldUntilMs = now + 900; // Briefly hand I2S to Speaker so explicit chime plays
+            }
             playSoundPreset(preset, freq, dur);
             break;
         }
@@ -533,7 +679,12 @@ static void handleHidPacket(const OutPacket& pkt) {
         }
         case CMD_SET_BEEP_VOL: {
             sBeepVolPct = constrain(d[1], 0, 100);
-            M5.Speaker.setChannelVolume(1, static_cast<uint8_t>((sBeepVolPct * 255) / 100));
+            if (sI2sMutex && xSemaphoreTake(sI2sMutex, 0) == pdTRUE) {
+                if (sSpkActive) {
+                    M5.Speaker.setChannelVolume(1, static_cast<uint8_t>((sBeepVolPct * 255) / 100));
+                }
+                xSemaphoreGive(sI2sMutex);
+            }
             break;
         }
         case CMD_BEAT_PULSE: {
@@ -598,6 +749,11 @@ static void handleHidPacket(const OutPacket& pkt) {
             if (sScreenMode == 1) {
                 sViz.enterVisualizerMode();
             }
+            break;
+        }
+        case CMD_SET_AUDIO_SRC: {
+            sAudioSrcPref = d[1] % 3;
+            sSpkHoldUntilMs = 0;
             break;
         }
         case CMD_ENTER_BOOT: {
@@ -922,21 +1078,15 @@ static void pollVendorUsb() {
 // ============================================================================
 void setup() {
     sOutQueue = xQueueCreate(16, sizeof(OutPacket));
+    sI2sMutex = xSemaphoreCreateMutex();
 
     M5StackChan.begin();
     // Ensure USB-C port is in Device mode (do NOT drive 5V OTG boost onto USB VBUS!)
     M5.Power.setUsbOutput(false);
 
-    // Match I2S speaker sample rate to 48 kHz USB Audio for clean, low-jitter playback
-    auto spkCfg = M5.Speaker.config();
-    spkCfg.sample_rate = 48000;
-    spkCfg.dma_buf_count = 8;
-    spkCfg.dma_buf_len = 256;
-    M5.Speaker.config(spkCfg);
-    M5.Speaker.begin();
-    M5.Speaker.setVolume(210);
-    M5.Speaker.setChannelVolume(0, 255); // USB Speaker audio at full channel gain
-    M5.Speaker.setChannelVolume(1, static_cast<uint8_t>((sBeepVolPct * 255) / 100)); // Beeps/chimes at ~45%
+    // Brief startup chime on Speaker, then audioFeedTask hands I2S_NUM_1 to built-in Mic for 60 Hz FFT!
+    switchToSpeaker();
+    sSpkHoldUntilMs = millis() + 650;
     ltr553::begin();
 
     // Configure USB Device Identity & start composite TinyUSB (HID 0x03 + WebUSB Vendor 0xFF + UAC1 Speaker)
@@ -971,7 +1121,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan OTA v0.3.2", 3000);
+    setSpeech("StackChan Mic v0.3.3", 3000);
 }
 
 void loop() {
@@ -1021,7 +1171,7 @@ void loop() {
         sSpectrum.update(now);
 
         if (sScreenMode == 1) {
-            sViz.drawVisualizerFrame(sAxF, sAyF, sAzF, sSpectrum, sMeasuredFps, (bool)USB || sBleSerial.isConnected(), now);
+            sViz.drawVisualizerFrame(sAxF, sAyF, sAzF, sSpectrum, sMeasuredFps, sBleSerial.isConnected(), (bool)USB, sMicActive, now);
         } else {
             // Live lip-sync when USB Audio is actively streaming
             if (now - sLastAudioMs < 180) {
