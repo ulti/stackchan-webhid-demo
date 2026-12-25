@@ -26,6 +26,7 @@ uint32_t tud_vendor_n_read(uint8_t idx, void* buffer, uint32_t bufsize);
 #include "lufs_meter.h"
 #include "xmas_tree_renderer.h"
 #include "security_cam.h"
+#include "video_call.h"
 
 using namespace sc_hid;
 
@@ -125,7 +126,8 @@ static StackChanVisualizer sViz;
 static LufsMeter sLufs;
 static XmasTreeRenderer sXmas;
 static SecurityCamController sSecCam;
-static uint8_t sScreenMode = 3; // 0=Face, 1=60Hz Viz, 2=Combo, 3=Christmas Tree, 4=Security Cam
+static VideoCallController sVideoCall;
+static uint8_t sScreenMode = 3; // 0=Face, 1=60Hz Viz, 2=Combo, 3=Christmas Tree, 4=Security Cam, 5=Video Call
 static float sMeasuredFps = 60.0f;
 static float sAxF = 0.0f, sAyF = 0.0f, sAzF = 1.0f;
 static float sGxF = 0.0f, sGyF = 0.0f, sGzF = 0.0f;
@@ -298,7 +300,7 @@ static void onUsbAudioEvent(void* arg, esp_event_base_t base, int32_t id, void* 
 static void manageAudioModeCore1(uint32_t now) {
     enum DesiredMode : uint8_t { WANT_OFF = 0, WANT_MIC = 1, WANT_SPK = 2 };
     DesiredMode want = WANT_MIC;
-    if (sBleOta.active() || sScreenMode == 4) {
+    if (sBleOta.active() || sScreenMode == 4 || sScreenMode == 5) {
         sBleAudioStream = false;
         want = WANT_OFF;
     } else {
@@ -679,7 +681,7 @@ static void hsvToRgb(uint8_t h, uint8_t s, uint8_t v, uint8_t& r, uint8_t& g, ui
 }
 
 static void updateLeds(uint32_t now) {
-    if (sScreenMode == 4 || sSecCam.ownsI2c()) return;
+    if (sScreenMode == 4 || sScreenMode == 5 || sSecCam.ownsI2c() || sVideoCall.ownsI2c()) return;
     static uint32_t lastLedMs = 0;
     if (now - lastLedMs < 55) return;
     lastLedMs = now;
@@ -788,6 +790,8 @@ static void handleHidPacket(const OutPacket& pkt) {
             sLedEffect = d[4];
             if (sScreenMode == 4) {
                 sSecCam.setLedColor(sLedR, sLedG, sLedB, sLedEffect != LED_OFF);
+            } else if (sScreenMode == 5) {
+                sVideoCall.setLedColor(sLedR, sLedG, sLedB, sLedEffect != LED_OFF);
             } else if (sLedEffect == LED_OFF) {
                 M5StackChan.showRgbColor(0, 0, 0);
             } else if (sLedEffect == LED_SOLID) {
@@ -796,7 +800,7 @@ static void handleHidPacket(const OutPacket& pkt) {
             break;
         }
         case CMD_SET_ONE_LED: {
-            if (sSecCam.ownsI2c()) break;
+            if (sSecCam.ownsI2c() || sVideoCall.ownsI2c()) break;
             uint8_t idx = d[1];
             if (idx < 12) {
                 sLedEffect = LED_SOLID;
@@ -806,7 +810,7 @@ static void handleHidPacket(const OutPacket& pkt) {
             break;
         }
         case CMD_PLAY_SOUND: {
-            if (sScreenMode == 4) break;
+            if (sScreenMode == 4 || sScreenMode == 5) break;
             uint16_t freq = read_u16(d + 1);
             uint16_t dur  = read_u16(d + 3);
             uint8_t preset = d[5];
@@ -837,7 +841,7 @@ static void handleHidPacket(const OutPacket& pkt) {
             break;
         }
         case CMD_PLAY_ANIM: {
-            if (sScreenMode == 4) break; // Security Cam mode: manual servo control only
+            if (sScreenMode == 4 || sScreenMode == 5) break; // Security Cam & Video Call: manual servo control only
             startAnimation(d[1]);
             break;
         }
@@ -862,8 +866,8 @@ static void handleHidPacket(const OutPacket& pkt) {
             // Notify Christmas Tree beat-chase lights (Red -> Green -> Yellow -> Blue -> Red!)
             sXmas.onBeat(isDownbeat, beatInBar, beatsPerBar, now);
 
-            // In Christmas Tree or Security Cam mode, skip servo movement
-            if (sScreenMode == 3 || sScreenMode == 4) {
+            // In Christmas Tree, Security Cam, or Video Call mode, skip beat servo movement
+            if (sScreenMode == 3 || sScreenMode == 4 || sScreenMode == 5) {
                 sAnimCount = 0;
                 break;
             }
@@ -917,18 +921,22 @@ static void handleHidPacket(const OutPacket& pkt) {
             break;
         }
         case CMD_SET_SCREEN_MODE: {
-            uint8_t m = d[1] % 5;
+            uint8_t m = d[1] % 6;
             uint8_t prev = sScreenMode;
             sScreenMode = m;
+            if (prev == 4 && m != 4) sSecCam.setActive(false);
+            if (prev == 5 && m != 5) sVideoCall.setActive(false);
             if (sScreenMode == 4) {
                 sAnimCount = 0;
                 sNoteIdx = sNoteCount;
                 sBleAudioStream = false;
                 sSecCam.setActive(true);
+            } else if (sScreenMode == 5) {
+                sAnimCount = 0;
+                sNoteIdx = sNoteCount;
+                sBleAudioStream = false;
+                sVideoCall.setActive(true);
             } else {
-                if (prev == 4) {
-                    sSecCam.setActive(false);
-                }
                 if (sScreenMode == 1) {
                     sViz.enterVisualizerMode();
                 } else if (sScreenMode == 3) {
@@ -943,7 +951,7 @@ static void handleHidPacket(const OutPacket& pkt) {
             break;
         }
         case CMD_SET_BLE_AUDIO: {
-            if (sScreenMode == 4) {
+            if (sScreenMode == 4 || sScreenMode == 5) {
                 sBleAudioStream = false;
                 break;
             }
@@ -962,6 +970,17 @@ static void handleHidPacket(const OutPacket& pkt) {
             uint8_t ori   = d[6];
             sLedEffect = ledsOn ? LED_SOLID : LED_OFF;
             sSecCam.configure(camOn, ledsOn, screenOn, res, qual, ori);
+            break;
+        }
+        case CMD_SET_CALL_CFG: {
+            bool camOn    = (d[1] != 0);
+            bool micOn    = (d[2] != 0);
+            uint8_t spkV  = d[3];
+            bool ledsOn   = (d[4] != 0);
+            uint8_t qual  = d[5];
+            uint8_t flags = d[6];
+            sLedEffect = ledsOn ? LED_SOLID : LED_OFF;
+            sVideoCall.configure(camOn, micOn, spkV, ledsOn, qual, flags);
             break;
         }
         case CMD_JOY_VEL: {
@@ -992,6 +1011,7 @@ static void handleHidPacket(const OutPacket& pkt) {
         case CMD_ENTER_BOOT: {
             if (d[1] == 0xB0 && d[2] == 0x07) {
                 if (sSecCam.isCamRunning()) sSecCam.pauseForOta();
+                if (sVideoCall.isActive()) sVideoCall.pauseForOta();
                 setSpeech("Download Mode...", 0);
                 sFace.nowMs = millis();
                 sAvatar.draw(sFace);
@@ -1009,7 +1029,7 @@ static void handleHidPacket(const OutPacket& pkt) {
 // Local Pet Behaviors (Touch, Shake, Proximity, Idle)
 // ============================================================================
 static void updatePetBehaviors(uint32_t now) {
-    if (sScreenMode == 4 || sSecCam.ownsI2c()) return;
+    if (sScreenMode == 4 || sScreenMode == 5 || sSecCam.ownsI2c() || sVideoCall.ownsI2c()) return;
     auto& ts = M5StackChan.TouchSensor;
 
     // 1. Top 3-zone capacitive touch gestures
@@ -1189,7 +1209,7 @@ static void sendHidTelemetry(uint32_t now) {
 
     // Sample slower sensors every ~500 ms (skip I2C reads while GC0308 camera owns I2C)
     static uint32_t lastSlowMs = 0;
-    if (!sSecCam.ownsI2c() && (now - lastSlowMs >= 500)) {
+    if (!sSecCam.ownsI2c() && !sVideoCall.ownsI2c() && (now - lastSlowMs >= 500)) {
         lastSlowMs = now;
         sBattMv = static_cast<uint16_t>(M5StackChan.getBatteryVoltage() * 1000.0f);
         sBattMa = static_cast<int16_t>(M5StackChan.getBatteryCurrent() * 1000.0f);
@@ -1242,9 +1262,9 @@ static void sendHidTelemetry(uint32_t now) {
         }
     }
 
-    // Also stream over BLE NUS serial at ~10 Hz when a BLE client is connected (paused during BLE OTA / BLE mic audio / live BLE camera stream)
+    // Also stream over BLE NUS serial at ~10 Hz when a BLE client is connected (paused during BLE OTA / BLE mic audio / live BLE camera / Video Call)
     static uint32_t lastBleTxMs = 0;
-    bool bleCamBusy = (sScreenMode == 4 && sSecCam.isCamRunning());
+    bool bleCamBusy = (sScreenMode == 4 && sSecCam.isCamRunning()) || (sScreenMode == 5);
     if (!sBleOta.active() && !sBleAudioStream && !bleCamBusy && sBleSerial.isConnected() && (now - lastBleTxMs >= 100)) {
         lastBleTxMs = now;
         uint8_t frame[1 + kPayloadSize];
@@ -1255,31 +1275,129 @@ static void sendHidTelemetry(uint32_t now) {
 }
 
 static void pollBleSerial(uint32_t now) {
-    static uint8_t rxBuf[1 + kPayloadSize];
-    static size_t rxPos = 0;
+    enum BleRxMode : uint8_t {
+        RX_IDLE = 0,
+        RX_CTRL,
+        RX_CALL_AUD_M1,
+        RX_CALL_AUD_BODY,
+        RX_PH_VID_M1,
+        RX_PH_VID_HDR,
+        RX_PH_VID_DATA
+    };
+    static BleRxMode rxMode = RX_IDLE;
+    static uint32_t  rxLastMs = 0;
+    static uint8_t   rxCtrlBuf[1 + kPayloadSize];
+    static uint8_t   rxCallAudBuf[VideoCallController::kAudioPacketBytes];
+    static uint8_t   rxVidHdr[9];
+    static uint8_t   rxVidData[244];
+    static uint16_t  rxVidTotal = 0;
+    static uint16_t  rxVidOff = 0;
+    static uint16_t  rxVidChunk = 0;
+    static size_t    rxPos = 0;
+
+    if (rxMode != RX_IDLE && (now - rxLastMs > 350)) {
+        rxMode = RX_IDLE;
+        rxPos = 0;
+    }
+
     while (sBleSerial.available() > 0) {
         int b = sBleSerial.read();
         if (b < 0) break;
         uint8_t byteVal = static_cast<uint8_t>(b);
+        rxLastMs = now;
 
         // Route OTA packets (0x4F) or any bytes while an OTA frame or session is active
-        if (rxPos == 0 && (sBleOta.wantsBytes(now) || byteVal == BleOtaReceiver::kMagic)) {
+        if (rxMode == RX_IDLE && (sBleOta.wantsBytes(now) || byteVal == BleOtaReceiver::kMagic)) {
             if (sBleOta.feedByte(byteVal, now)) continue;
         }
 
-        if (rxPos == 0) {
-            if (byteVal != kVendorMagic) continue;
-            rxBuf[rxPos++] = byteVal;
-        } else {
-            rxBuf[rxPos++] = byteVal;
-            if (rxPos == sizeof(rxBuf)) {
-                OutPacket pkt{};
-                memcpy(pkt.data, rxBuf + 1, kPayloadSize);
-                rxPos = 0;
-                if (pkt.data[0] != 0x00) {
-                    handleHidPacket(pkt);
+        switch (rxMode) {
+            case RX_IDLE:
+                if (byteVal == kVendorMagic) {
+                    rxCtrlBuf[0] = byteVal;
+                    rxPos = 1;
+                    rxMode = RX_CTRL;
+                } else if (byteVal == VideoCallController::kAudioMagic0) {
+                    rxCallAudBuf[0] = byteVal;
+                    rxPos = 1;
+                    rxMode = RX_CALL_AUD_M1;
+                } else if (byteVal == VideoCallController::kInVidMagic0) {
+                    rxVidHdr[0] = byteVal;
+                    rxPos = 1;
+                    rxMode = RX_PH_VID_M1;
                 }
-            }
+                break;
+
+            case RX_CTRL:
+                rxCtrlBuf[rxPos++] = byteVal;
+                if (rxPos == sizeof(rxCtrlBuf)) {
+                    OutPacket pkt{};
+                    memcpy(pkt.data, rxCtrlBuf + 1, kPayloadSize);
+                    rxPos = 0;
+                    rxMode = RX_IDLE;
+                    if (pkt.data[0] != 0x00) {
+                        handleHidPacket(pkt);
+                    }
+                }
+                break;
+
+            case RX_CALL_AUD_M1:
+                if (byteVal == VideoCallController::kAudioMagic1) {
+                    rxCallAudBuf[1] = byteVal;
+                    rxPos = 2;
+                    rxMode = RX_CALL_AUD_BODY;
+                } else {
+                    rxMode = RX_IDLE;
+                    rxPos = 0;
+                }
+                break;
+
+            case RX_CALL_AUD_BODY:
+                rxCallAudBuf[rxPos++] = byteVal;
+                if (rxPos == sizeof(rxCallAudBuf)) {
+                    sVideoCall.onRxAudioPacket(rxCallAudBuf);
+                    rxPos = 0;
+                    rxMode = RX_IDLE;
+                }
+                break;
+
+            case RX_PH_VID_M1:
+                if (byteVal == VideoCallController::kInVidMagic1) {
+                    rxVidHdr[1] = byteVal;
+                    rxPos = 2;
+                    rxMode = RX_PH_VID_HDR;
+                } else {
+                    rxMode = RX_IDLE;
+                    rxPos = 0;
+                }
+                break;
+
+            case RX_PH_VID_HDR:
+                rxVidHdr[rxPos++] = byteVal;
+                if (rxPos == 9) {
+                    rxVidTotal = static_cast<uint16_t>(rxVidHdr[3] | (static_cast<uint16_t>(rxVidHdr[4]) << 8));
+                    rxVidOff   = static_cast<uint16_t>(rxVidHdr[5] | (static_cast<uint16_t>(rxVidHdr[6]) << 8));
+                    rxVidChunk = static_cast<uint16_t>(rxVidHdr[7] | (static_cast<uint16_t>(rxVidHdr[8]) << 8));
+                    if (rxVidTotal > 0 && rxVidTotal <= VideoCallController::kMaxRxJpgBytes &&
+                        rxVidChunk > 0 && rxVidChunk <= sizeof(rxVidData) &&
+                        static_cast<uint32_t>(rxVidOff) + rxVidChunk <= rxVidTotal) {
+                        rxPos = 0;
+                        rxMode = RX_PH_VID_DATA;
+                    } else {
+                        rxPos = 0;
+                        rxMode = RX_IDLE;
+                    }
+                }
+                break;
+
+            case RX_PH_VID_DATA:
+                rxVidData[rxPos++] = byteVal;
+                if (rxPos >= rxVidChunk) {
+                    sVideoCall.onRxVideoChunk(rxVidHdr[2], rxVidTotal, rxVidOff, rxVidData, rxVidChunk, now);
+                    rxPos = 0;
+                    rxMode = RX_IDLE;
+                }
+                break;
         }
     }
 }
@@ -1361,6 +1479,7 @@ void setup() {
     sViz.begin(M5StackChan.Display());
     sXmas.begin(M5StackChan.Display());
     sSecCam.begin(M5StackChan.Display());
+    sVideoCall.begin(M5StackChan.Display());
     if (sScreenMode == 1) {
         sViz.enterVisualizerMode();
     } else if (sScreenMode == 3) {
@@ -1374,7 +1493,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan Cam v0.5.2", 3000);
+    setSpeech("StackChan Call v0.6.0", 3000);
 }
 
 void loop() {
@@ -1396,6 +1515,9 @@ void loop() {
     if (sBleOta.active() && sSecCam.isActive()) {
         sSecCam.pauseForOta();
     }
+    if (sBleOta.active() && sVideoCall.isActive()) {
+        sVideoCall.pauseForOta();
+    }
     manageAudioModeCore1(now);
     if (sBleOta.active()) {
         if (sBleOta.tick(now)) {
@@ -1408,8 +1530,12 @@ void loop() {
         return;
     }
 
-    // Apply any pending Security Camera hardware / I2C / LED / backlight transitions
-    sSecCam.syncHardware(!sMicActive && !sSpkActive);
+    // Always tear down whichever camera controller is INACTIVE before initializing the active one!
+    const bool audioIdle = (!sMicActive && !sSpkActive);
+    if (!sSecCam.isActive())    sSecCam.syncHardware(audioIdle);
+    if (!sVideoCall.isActive()) sVideoCall.syncHardware(audioIdle);
+    if (sSecCam.isActive())     sSecCam.syncHardware(audioIdle);
+    if (sVideoCall.isActive())  sVideoCall.syncHardware(audioIdle);
 
     // Process incoming WebHID & WebUSB Vendor commands (servos work via UART even when camera owns I2C)
     OutPacket pkt;
@@ -1418,13 +1544,25 @@ void loop() {
     }
     pollVendorUsb();
 
-    // Re-sync immediately if a BLE/USB command just toggled Security Camera, LEDs, or exited mode 4
-    sSecCam.syncHardware(!sMicActive && !sSpkActive);
+    // Re-sync immediately if a BLE/USB command just toggled modes/camera/LEDs
+    if (!sSecCam.isActive())    sSecCam.syncHardware(audioIdle);
+    if (!sVideoCall.isActive()) sVideoCall.syncHardware(audioIdle);
+    if (sSecCam.isActive())     sSecCam.syncHardware(audioIdle);
+    if (sVideoCall.isActive())  sVideoCall.syncHardware(audioIdle);
 
     // Dedicated Security Camera Mode loop: manual pan/tilt & joystick only, live BLE JPEG video stream
     if (sScreenMode == 4) {
         updateJoystick(now);
         sSecCam.tick(sBleSerial, now);
+        sendHidTelemetry(now);
+        vTaskDelay(1);
+        return;
+    }
+
+    // Dedicated Full-Duplex Video Call Mode loop: 2-way video + 2-way 8kHz audio + manual joystick
+    if (sScreenMode == 5) {
+        updateJoystick(now);
+        sVideoCall.tick(sBleSerial, now);
         sendHidTelemetry(now);
         vTaskDelay(1);
         return;

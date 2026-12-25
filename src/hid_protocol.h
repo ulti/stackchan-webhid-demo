@@ -35,11 +35,12 @@ enum Command : uint8_t {
     CMD_PLAY_ANIM      = 0x0B, // uint8 anim (1=nod, 2=shake_no, 3=wiggle, 4=pet, 5=curious)
     CMD_SET_BEEP_VOL   = 0x0C, // uint8 volume_pct (0..100) for channel 1 chimes/beeps
     CMD_BEAT_PULSE     = 0x0D, // uint8 is_downbeat, uint8 strength(0..100), uint8 style(0=bob,1=sweep,2=party), uint8 beat_in_bar, uint8 beats_per_bar(0=forward only)
-    CMD_SET_SCREEN_MODE = 0x0E, // uint8 mode (0=Face, 1=60Hz 3D Accel+Spectrum Viz, 2=Combo, 3=Christmas Tree, 4=Security Cam)
+    CMD_SET_SCREEN_MODE = 0x0E, // uint8 mode (0=Face, 1=60Hz 3D Accel+Spectrum Viz, 2=Combo, 3=Christmas Tree, 4=Security Cam, 5=Video Call)
     CMD_SET_AUDIO_SRC   = 0x0F, // uint8 src (0=Auto Mic->USB, 1=Mic Only, 2=USB Speaker Only)
     CMD_SET_BLE_AUDIO   = 0x10, // uint8 enable (0=off, 1=stream 22.05kHz IMA-ADPCM mic audio over BLE)
     CMD_SET_SEC_CAM     = 0x11, // uint8 camOn, uint8 ledsOn, uint8 screenOn, uint8 resMode(0=160x120,1=320x240), uint8 quality(10..80), uint8 orient(b0=hmir,b1=vflip,b2..3=expMode)
     CMD_JOY_VEL         = 0x12, // int8 vx(-100..100, +yaw/-yaw), int8 vy(-100..100, +pitch/-pitch) relative head joystick
+    CMD_SET_CALL_CFG    = 0x13, // uint8 camOn, uint8 micOn, uint8 spkVol(0..100), uint8 ledsOn, uint8 quality(15..60), uint8 flags(b0=hmir,b1=vflip,b2..3=expMode,b4=echoDuck)
     CMD_ENTER_BOOT      = 0xFE, // magic bytes [0xB0, 0x07] -> reboot into USB ROM download mode
 };
 

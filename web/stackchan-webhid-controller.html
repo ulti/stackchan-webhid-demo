@@ -278,12 +278,36 @@
     background: #ff3b5c;
     box-shadow: 0 0 8px #ff3b5c;
   }
+  #phoneSelfPip {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    width: 28%;
+    max-width: 116px;
+    aspect-ratio: 4 / 3;
+    object-fit: cover;
+    border-radius: 9px;
+    border: 2px solid rgba(76, 201, 240, 0.8);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.65);
+    background: #0a101d;
+    display: none;
+    pointer-events: none;
+    z-index: 3;
+  }
+  #videoCallPanel {
+    display: none;
+    margin-top: 8px;
+    padding: 10px;
+    border-radius: 10px;
+    background: #10192b;
+    border: 1px solid #284166;
+  }
 </style>
 </head>
 <body>
 
 <header>
-  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.5.2b</span></h1>
+  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.6.0</span></h1>
   <div class="row">
     <button id="btnConnectBle" class="primary">Connect BLE</button>
     <button id="btnConnectUsb">WebUSB</button>
@@ -314,15 +338,16 @@
   </div>
 </div>
 
-<!-- Security Camera Mode (BLE Live Video) -->
+<!-- Security Camera & Full-Duplex Video Call -->
 <div class="card">
   <h2>
-    <span>📷 Security Camera (BLE Live View)</span>
+    <span>📷 Security Cam &amp; 📞 Video Call</span>
     <span id="camStats">Standby</span>
   </h2>
   <div id="camStage">
-    <img id="camImg" alt="StackChan Security Camera Stream" />
-    <div id="camPlaceholder">Connect BLE and tap <strong>📷 Start Security Cam</strong> to view live video.<br><span style="font-size:0.75rem">Touch &amp; drag directly on the video to pan/tilt.</span></div>
+    <img id="camImg" alt="StackChan Camera Stream" />
+    <video id="phoneSelfPip" autoplay playsinline muted></video>
+    <div id="camPlaceholder">Connect BLE and tap <strong>📷 Security Cam</strong> or <strong>📞 Video Call</strong>.<br><span style="font-size:0.75rem">Touch &amp; drag directly on the video to pan/tilt.</span></div>
     <div id="camJoyOverlay"><div id="camJoyKnob"></div></div>
     <div id="camOverlay">
       <span class="cam-pill"><span class="rec-dot" id="camRecDot"></span><span id="camLiveLabel">STANDBY</span></span>
@@ -330,7 +355,8 @@
     </div>
   </div>
   <div class="row" style="margin-bottom:8px">
-    <button id="btnSecCamMode" class="primary" onclick="toggleSecCamMode()" disabled>📷 Start Security Cam</button>
+    <button id="btnSecCamMode" class="primary" onclick="toggleSecCamMode()" disabled>📷 Security Cam</button>
+    <button id="btnVideoCallMode" class="primary" onclick="toggleVideoCallMode()" disabled>📞 Video Call</button>
     <button id="btnCamPower" class="active" onclick="toggleSecCamPower()" disabled>📹 Camera: ON</button>
     <button id="btnCamLeds" onclick="toggleSecCamLeds()" disabled>💡 LEDs: OFF</button>
     <button id="btnCamScreen" class="active" onclick="toggleSecCamScreen()" disabled>🖥 Screen: ON</button>
@@ -345,13 +371,33 @@
       <option value="30" selected>Q30 Balanced</option>
       <option value="45">Q45 Sharper</option>
     </select>
-    <select id="camExpSelect" onchange="sendSecCamConfig()" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:6px 8px;font-size:0.82rem" title="GC0308 Auto-Exposure Boost">
+    <select id="camExpSelect" onchange="onCamExpChanged()" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:6px 8px;font-size:0.82rem" title="GC0308 Auto-Exposure Boost">
       <option value="0" selected>☀ Indoor Bright (3×)</option>
       <option value="1">🌙 Night Boost (4×)</option>
       <option value="2">🌤 Normal</option>
     </select>
     <button id="btnCamMirror" onclick="toggleSecCamMirror()" disabled title="Horizontal mirror">⇄ Mirror</button>
     <button id="btnCamFlip" onclick="toggleSecCamFlip()" disabled title="Vertical flip">⇅ Flip</button>
+  </div>
+
+  <!-- Full-Duplex Video Call Controls (shown while in Video Call mode) -->
+  <div id="videoCallPanel">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-size:0.8rem;color:var(--accent)">
+      <strong>📞 Full-Duplex Call (2-Way Video + 8kHz Voice)</strong>
+      <span id="callUpStats" style="color:var(--muted);font-family:ui-monospace,Consolas,monospace">TX: —</span>
+    </div>
+    <div class="row" style="margin-bottom:8px">
+      <button id="btnCallPhoneMic" class="active" onclick="toggleCallPhoneMic()">🎙 Phone Mic: ON</button>
+      <button id="btnCallRobotMic" class="active" onclick="toggleCallRobotMic()">🔊 Robot Mic: ON</button>
+      <button id="btnCallPhoneCam" class="active" onclick="toggleCallPhoneCam()">📱 Phone Cam: ON</button>
+      <button id="btnCallFlipCam" onclick="flipCallPhoneCam()">🔄 Flip Phone Cam</button>
+      <button id="btnCallRobotCam" class="active" onclick="toggleCallRobotCam()">🤖 Robot Cam: ON</button>
+      <button id="btnCallEchoDuck" class="active" onclick="toggleCallEchoDuck()" title="Attenuates StackChan mic while its speaker is playing">🔇 Echo Duck: ON</button>
+    </div>
+    <div>
+      <label style="font-size:0.76rem;color:var(--muted)">StackChan Speaker Volume: <span id="callSpkVolVal">75%</span></label>
+      <input type="range" id="callSpkVolSlider" min="0" max="100" value="75" oninput="onCallSpkVolInput(this.value)" />
+    </div>
   </div>
 </div>
 
@@ -361,6 +407,7 @@
   <div class="row" style="margin-bottom:8px" id="modeButtons">
     <button data-mode="3" class="active" onclick="setScreenMode(3)">🎄 Xmas Tree</button>
     <button data-mode="4" onclick="setScreenMode(4)">📷 Security Cam</button>
+    <button data-mode="5" onclick="setScreenMode(5)">📞 Video Call</button>
     <button data-mode="1" onclick="setScreenMode(1)">📊 60Hz Viz</button>
     <button data-mode="0" onclick="setScreenMode(0)">🙂 Face</button>
     <button data-mode="2" onclick="setScreenMode(2)">✨ Combo</button>
@@ -483,7 +530,7 @@
 
 <!-- Firmware Flasher & Download -->
 <div class="card">
-  <h2><span>Firmware Flasher (v0.5.2b · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
+  <h2><span>Firmware Flasher (v0.6.0 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
   <div class="row" style="margin-bottom:8px">
     <button id="btnFlashBle" class="primary" onclick="flashViaBleOta()" disabled title="Wireless OTA update over BLE (requires v0.3.2+)">⚡ Flash via BLE OTA</button>
     <button id="btnBootMode" onclick="enterBootloader()" disabled title="Reboot StackChan into Download Mode over USB/BLE">Reboot to Download Mode</button>
@@ -560,12 +607,20 @@ function isConnected() {
          (device && device.opened);
 }
 
+let bleCallAudioQueue = []; // Priority 2: 8 kHz Phone Mic -> StackChan Speaker ('C','A' 167 B)
+let bleCallVideoQueue = []; // Priority 3: 160x120 Phone Cam -> StackChan LCD ('P','V' chunks)
+
 async function pumpBleTx() {
   if (bleTxBusy || !bleRxChar || !bleDev?.gatt?.connected) return;
   bleTxBusy = true;
   try {
-    while (bleTxQueue.length > 0 && bleRxChar && bleDev?.gatt?.connected) {
-      const frame = bleTxQueue.shift();
+    while (bleRxChar && bleDev?.gatt?.connected) {
+      let frame = null;
+      if (bleTxQueue.length > 0)            frame = bleTxQueue.shift();
+      else if (bleCallAudioQueue.length > 0) frame = bleCallAudioQueue.shift();
+      else if (bleCallVideoQueue.length > 0) frame = bleCallVideoQueue.shift();
+      else break;
+
       if (bleRxChar.writeValueWithoutResponse) {
         await bleRxChar.writeValueWithoutResponse(frame);
       } else {
@@ -652,8 +707,11 @@ $('btnConnectBle').addEventListener('click', async () => {
       bleRxChar = null;
       bleTxChar = null;
       bleTxQueue = [];
+      bleCallAudioQueue = [];
+      bleCallVideoQueue = [];
       bleRxStash = new Uint8Array(0);
       if (bleMicRunning) stopBleMicDance(false);
+      if (typeof stopVideoCall === 'function') stopVideoCall(false);
       if (typeof stopCamJoystick === 'function') stopCamJoystick();
       resetCamViewerState('BLE Disconnected');
       updateConnUi();
@@ -719,6 +777,14 @@ $('btnConnectBle').addEventListener('click', async () => {
               off++;
             }
           }
+        } else if (magic === 0x43) {
+          // Video Call 8 kHz IMA-ADPCM Audio Frame: [0x43, 0x41, seq(2), pred(2), stepIdx(1), 160 B ADPCM] = 167 bytes
+          if (off + 1 >= combined.length) break;
+          if (combined[off + 1] !== 0x41) { off++; continue; }
+          if (off + 167 > combined.length) break;
+          const pkt = combined.subarray(off, off + 167);
+          off += 167;
+          if (!bleOtaRunning && callActive) onCallRxAudioPacket(pkt);
         } else if (magic === 0x41) {
           // BLE Mic IMA-ADPCM Audio Frame: [0x41, 0x55, seq(2), pred(2), stepIdx(1), 220 B ADPCM] = 227 bytes
           if (off + 1 >= combined.length) break;
@@ -902,12 +968,13 @@ function updateConnUi() {
   $('btnFlashBle').disabled = !bleOn || bleOtaRunning;
   if ($('btnBleMicDance')) $('btnBleMicDance').disabled = !bleOn || bleOtaRunning;
   const camCtrlDisabled = !anyOn || bleOtaRunning;
-  if ($('btnSecCamMode')) $('btnSecCamMode').disabled = camCtrlDisabled;
-  if ($('btnCamPower'))   $('btnCamPower').disabled   = camCtrlDisabled;
-  if ($('btnCamLeds'))    $('btnCamLeds').disabled    = camCtrlDisabled;
-  if ($('btnCamScreen'))  $('btnCamScreen').disabled  = camCtrlDisabled;
-  if ($('btnCamMirror'))  $('btnCamMirror').disabled  = camCtrlDisabled;
-  if ($('btnCamFlip'))    $('btnCamFlip').disabled    = camCtrlDisabled;
+  if ($('btnSecCamMode'))    $('btnSecCamMode').disabled    = camCtrlDisabled;
+  if ($('btnVideoCallMode')) $('btnVideoCallMode').disabled = !bleOn || bleOtaRunning;
+  if ($('btnCamPower'))      $('btnCamPower').disabled      = camCtrlDisabled;
+  if ($('btnCamLeds'))       $('btnCamLeds').disabled       = camCtrlDisabled;
+  if ($('btnCamScreen'))     $('btnCamScreen').disabled     = camCtrlDisabled;
+  if ($('btnCamMirror'))     $('btnCamMirror').disabled     = camCtrlDisabled;
+  if ($('btnCamFlip'))       $('btnCamFlip').disabled       = camCtrlDisabled;
 }
 
 async function enterBootloader() {
@@ -1181,12 +1248,21 @@ let camFpsWindowMs = 0;
 let camLastFps = 0;
 
 function updateSecCamUi() {
-  const inCam = (curScreenMode === 4);
+  const inCam  = (curScreenMode === 4);
+  const inCall = (curScreenMode === 5);
   const btnMode = $('btnSecCamMode');
   if (btnMode) {
-    btnMode.textContent = inCam ? '🚪 Exit Security Cam' : '📷 Start Security Cam';
+    btnMode.textContent = inCam ? '🚪 Exit Security Cam' : '📷 Security Cam';
     btnMode.className = inCam ? 'danger' : 'primary';
   }
+  const btnCall = $('btnVideoCallMode');
+  if (btnCall) {
+    btnCall.textContent = inCall ? '📵 End Video Call' : '📞 Video Call';
+    btnCall.className = inCall ? 'danger' : 'primary';
+  }
+  if ($('videoCallPanel')) $('videoCallPanel').style.display = inCall ? 'block' : 'none';
+  if ($('phoneSelfPip'))   $('phoneSelfPip').style.display   = (inCall && callPhoneCamOn && callStream) ? 'block' : 'none';
+
   const btnPow = $('btnCamPower');
   if (btnPow) {
     btnPow.textContent = `📹 Camera: ${secCamPowerOn ? 'ON' : 'OFF'}`;
@@ -1205,8 +1281,32 @@ function updateSecCamUi() {
   if ($('btnCamMirror')) $('btnCamMirror').className = secCamMirror ? 'active' : '';
   if ($('btnCamFlip'))   $('btnCamFlip').className   = secCamFlip ? 'active' : '';
 
-  const resStr = ($('camResSelect')?.value === '1') ? '320×240' : '160×120';
+  const resStr = (!inCall && $('camResSelect')?.value === '1') ? '320×240' : '160×120';
   if ($('camMetaPill')) $('camMetaPill').textContent = resStr;
+
+  if (inCall) {
+    if ($('btnCallPhoneMic')) {
+      $('btnCallPhoneMic').textContent = `🎙 Phone Mic: ${callPhoneMicOn ? 'ON' : 'Muted'}`;
+      $('btnCallPhoneMic').className = callPhoneMicOn ? 'active' : '';
+    }
+    if ($('btnCallRobotMic')) {
+      $('btnCallRobotMic').textContent = `🔊 Robot Mic: ${callRobotMicOn ? 'ON' : 'Muted'}`;
+      $('btnCallRobotMic').className = callRobotMicOn ? 'active' : '';
+    }
+    if ($('btnCallPhoneCam')) {
+      $('btnCallPhoneCam').textContent = `📱 Phone Cam: ${callPhoneCamOn ? 'ON' : 'OFF'}`;
+      $('btnCallPhoneCam').className = callPhoneCamOn ? 'active' : '';
+    }
+    if ($('btnCallRobotCam')) {
+      $('btnCallRobotCam').textContent = `🤖 Robot Cam: ${callRobotCamOn ? 'ON' : 'OFF'}`;
+      $('btnCallRobotCam').className = callRobotCamOn ? 'active' : '';
+    }
+    if ($('btnCallEchoDuck')) {
+      $('btnCallEchoDuck').textContent = `🔇 Echo Duck: ${callEchoDuck ? 'ON' : 'OFF'}`;
+      $('btnCallEchoDuck').className = callEchoDuck ? 'active' : '';
+    }
+    return;
+  }
 
   if (!inCam || !secCamPowerOn) {
     if ($('camRecDot')) $('camRecDot').className = 'rec-dot';
@@ -1215,7 +1315,7 @@ function updateSecCamUi() {
       if ($('camImg')) $('camImg').style.display = 'none';
       if ($('camPlaceholder')) {
         $('camPlaceholder').style.display = 'block';
-        $('camPlaceholder').innerHTML = 'Connect BLE and tap <strong>📷 Start Security Cam</strong> to view live video.<br><span style="font-size:0.75rem">Servos stay still unless you pan/tilt above.</span>';
+        $('camPlaceholder').innerHTML = 'Connect BLE and tap <strong>📷 Security Cam</strong> or <strong>📞 Video Call</strong>.<br><span style="font-size:0.75rem">Touch &amp; drag directly on the video to pan/tilt.</span>';
       }
       if ($('camStats')) $('camStats').textContent = 'Standby';
     } else if (!secCamPowerOn) {
@@ -1273,7 +1373,8 @@ function toggleSecCamPower() {
 
 function toggleSecCamLeds() {
   secCamLedsOn = !secCamLedsOn;
-  sendSecCamConfig();
+  if (curScreenMode === 5) sendCallConfig();
+  else sendSecCamConfig();
 }
 
 function toggleSecCamScreen() {
@@ -1283,12 +1384,391 @@ function toggleSecCamScreen() {
 
 function toggleSecCamMirror() {
   secCamMirror = !secCamMirror;
-  sendSecCamConfig();
+  if (curScreenMode === 5) sendCallConfig();
+  else sendSecCamConfig();
 }
 
 function toggleSecCamFlip() {
   secCamFlip = !secCamFlip;
-  sendSecCamConfig();
+  if (curScreenMode === 5) sendCallConfig();
+  else sendSecCamConfig();
+}
+
+function onCamExpChanged() {
+  if (curScreenMode === 5) sendCallConfig();
+  else sendSecCamConfig();
+}
+
+// ============================================================================
+// Full-Duplex Video Call Mode (Mode 5): 2-Way Video + Simultaneous 8 kHz Voice
+// ============================================================================
+const CALL_SR = 8000;
+const CALL_AUD_PAYLOAD = 160; // 320 nibbles -> 321 samples (40.1 ms) -> 167 B packet
+const CALL_AUD_SAMPLES = 321;
+
+let callActive = false;
+let callPhoneMicOn = true;
+let callRobotMicOn = true;
+let callPhoneCamOn = true;
+let callRobotCamOn = true;
+let callEchoDuck = true;
+let callSpkVolPct = 75;
+let callFacing = 'user'; // 'user' (front selfie) or 'environment' (back)
+
+let callStream = null;
+let callAudioCtx = null;
+let callMicNode = null;
+let callMicSrc = null;
+let callNextPlayTime = 0;
+let callEncStepIdx = 0;
+let callTxAudioSeq = 0;
+let callDownBuf = [];
+let callResampPhase = 0;
+
+let callSnapCanvas = null;
+let callSnapCtx = null;
+let callVidLoopTimer = null;
+let callVidSending = false;
+let callTxFrameId = 0;
+let callTxFpsCount = 0;
+let callTxFpsWindowMs = 0;
+let callLastTxFps = 0;
+
+function encodeImaAdpcmCallPacket(samples321, seq) {
+  const pkt = new Uint8Array(7 + CALL_AUD_PAYLOAD);
+  let pred = Math.max(-32768, Math.min(32767, Math.round(samples321[0] * 32767)));
+  let idx = callEncStepIdx;
+  pkt[0] = 0x43; // 'C'
+  pkt[1] = 0x41; // 'A'
+  pkt[2] = seq & 0xFF;
+  pkt[3] = (seq >> 8) & 0xFF;
+  pkt[4] = pred & 0xFF;
+  pkt[5] = (pred >> 8) & 0xFF;
+  pkt[6] = idx & 0xFF;
+
+  function encOne(sFloat) {
+    const sample = Math.max(-32768, Math.min(32767, Math.round(sFloat * 32767)));
+    let step = ADPCM_STEP_TAB[idx];
+    let diff = sample - pred;
+    let code = 0;
+    if (diff < 0) { code = 8; diff = -diff; }
+    let vpdiff = step >> 3;
+    if (diff >= step) { code |= 4; diff -= step; vpdiff += step; }
+    step >>= 1;
+    if (diff >= step) { code |= 2; diff -= step; vpdiff += step; }
+    step >>= 1;
+    if (diff >= step) { code |= 1; vpdiff += step; }
+    pred = (code & 8) ? (pred - vpdiff) : (pred + vpdiff);
+    if (pred > 32767) pred = 32767;
+    else if (pred < -32768) pred = -32768;
+    idx += ADPCM_IDX_TAB[code];
+    if (idx < 0) idx = 0;
+    else if (idx > 88) idx = 88;
+    return code;
+  }
+
+  let outPos = 7;
+  for (let i = 1; i < CALL_AUD_SAMPLES; i += 2) {
+    const lo = encOne(samples321[i]);
+    const hi = encOne(samples321[i + 1]);
+    pkt[outPos++] = lo | (hi << 4);
+  }
+  callEncStepIdx = idx;
+  return pkt;
+}
+
+function decodeImaAdpcmCallPacket(pkt167) {
+  const out = new Float32Array(CALL_AUD_SAMPLES);
+  const dv = new DataView(pkt167.buffer, pkt167.byteOffset, pkt167.byteLength);
+  let pred = dv.getInt16(4, true);
+  let idx = Math.max(0, Math.min(88, pkt167[6]));
+  out[0] = pred / 32768.0;
+  let pos = 1;
+  for (let i = 7; i < 7 + CALL_AUD_PAYLOAD; i++) {
+    const b = pkt167[i];
+    for (let shift = 0; shift <= 4; shift += 4) {
+      const code = (b >> shift) & 0x0F;
+      const step = ADPCM_STEP_TAB[idx];
+      let diff = step >> 3;
+      if (code & 4) diff += step;
+      if (code & 2) diff += (step >> 1);
+      if (code & 1) diff += (step >> 2);
+      pred = (code & 8) ? (pred - diff) : (pred + diff);
+      if (pred > 32767) pred = 32767;
+      else if (pred < -32768) pred = -32768;
+      idx += ADPCM_IDX_TAB[code];
+      if (idx < 0) idx = 0;
+      else if (idx > 88) idx = 88;
+      out[pos++] = pred / 32768.0;
+    }
+  }
+  return out;
+}
+
+function onCallRxAudioPacket(pkt167) {
+  if (!callActive || !callRobotMicOn || !callAudioCtx) return;
+  if (callAudioCtx.state === 'suspended') {
+    callAudioCtx.resume().catch(() => {});
+  }
+  const pcm = decodeImaAdpcmCallPacket(pkt167);
+  const buf = callAudioCtx.createBuffer(1, pcm.length, CALL_SR);
+  buf.getChannelData(0).set(pcm);
+  const src = callAudioCtx.createBufferSource();
+  src.buffer = buf;
+  src.connect(callAudioCtx.destination);
+
+  const now = callAudioCtx.currentTime;
+  if (callNextPlayTime < now + 0.015 || callNextPlayTime > now + 0.35) {
+    callNextPlayTime = now + 0.075; // ~75 ms smooth jitter cushion
+  }
+  src.start(callNextPlayTime);
+  callNextPlayTime += buf.duration;
+}
+
+function sendCallConfig() {
+  const qual = Math.min(40, Math.max(15, parseInt($('camQualSelect')?.value || '24', 10)));
+  const expMode = parseInt($('camExpSelect')?.value || '0', 10) & 0x03;
+  const flags = (secCamMirror ? 1 : 0) |
+                (secCamFlip ? 2 : 0) |
+                (expMode << 2) |
+                (callEchoDuck ? (1 << 4) : 0);
+  sendOut(new Uint8Array([
+    0x13, // CMD_SET_CALL_CFG
+    callRobotCamOn ? 1 : 0,
+    callRobotMicOn ? 1 : 0,
+    callSpkVolPct,
+    secCamLedsOn ? 1 : 0,
+    qual,
+    flags
+  ]));
+  updateSecCamUi();
+}
+
+function toggleVideoCallMode() {
+  if (curScreenMode === 5) {
+    setScreenMode(3);
+  } else {
+    setScreenMode(5);
+  }
+}
+
+function toggleCallPhoneMic() { callPhoneMicOn = !callPhoneMicOn; updateSecCamUi(); }
+function toggleCallRobotMic() { callRobotMicOn = !callRobotMicOn; sendCallConfig(); }
+function toggleCallPhoneCam() { callPhoneCamOn = !callPhoneCamOn; updateSecCamUi(); }
+function toggleCallRobotCam() { callRobotCamOn = !callRobotCamOn; sendCallConfig(); }
+function toggleCallEchoDuck() { callEchoDuck = !callEchoDuck; sendCallConfig(); }
+function onCallSpkVolInput(v) {
+  callSpkVolPct = parseInt(v, 10) || 0;
+  if ($('callSpkVolVal')) $('callSpkVolVal').textContent = callSpkVolPct + '%';
+  sendCallConfig();
+}
+
+async function flipCallPhoneCam() {
+  callFacing = (callFacing === 'user') ? 'environment' : 'user';
+  if (callActive) {
+    await restartPhoneCallMedia();
+  }
+}
+
+async function restartPhoneCallMedia() {
+  if (callStream) {
+    callStream.getTracks().forEach(t => t.stop());
+    callStream = null;
+  }
+  if (callMicNode) { try { callMicNode.disconnect(); } catch (_) {} callMicNode = null; }
+  if (callMicSrc)  { try { callMicSrc.disconnect(); }  catch (_) {} callMicSrc = null; }
+
+  const constraints = {
+    video: { facingMode: callFacing, width: { ideal: 320 }, height: { ideal: 240 }, frameRate: { ideal: 15 } },
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }
+  };
+  callStream = await navigator.mediaDevices.getUserMedia(constraints);
+  const pip = $('phoneSelfPip');
+  pip.srcObject = callStream;
+  pip.style.transform = (callFacing === 'user') ? 'scaleX(-1)' : 'none';
+  await pip.play().catch(() => {});
+
+  if (!callAudioCtx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    callAudioCtx = new AC();
+  }
+  if (callAudioCtx.state === 'suspended') {
+    await callAudioCtx.resume();
+  }
+  callNextPlayTime = 0;
+  callDownBuf = [];
+  callResampPhase = 0;
+  callEncStepIdx = 0;
+
+  // Capture phone mic -> downsample to 8 kHz -> 167 B IMA-ADPCM ('C','A') -> StackChan speaker
+  const audioTracks = callStream.getAudioTracks();
+  if (audioTracks.length > 0) {
+    const audioOnlyStream = new MediaStream([audioTracks[0]]);
+    callMicSrc = callAudioCtx.createMediaStreamSource(audioOnlyStream);
+    callMicNode = callAudioCtx.createScriptProcessor(2048, 1, 1);
+    const ratio = callAudioCtx.sampleRate / CALL_SR;
+    callMicNode.onaudioprocess = (ev) => {
+      if (!callActive || !callPhoneMicOn || bleOtaRunning) {
+        callDownBuf.length = 0;
+        return;
+      }
+      const inp = ev.inputBuffer.getChannelData(0);
+      const len = inp.length;
+      while (callResampPhase < len - 1) {
+        const i0 = Math.floor(callResampPhase);
+        const frac = callResampPhase - i0;
+        const s = inp[i0] * (1 - frac) + inp[i0 + 1] * frac;
+        callDownBuf.push(s);
+        callResampPhase += ratio;
+        if (callDownBuf.length >= CALL_AUD_SAMPLES) {
+          const frame = callDownBuf.splice(0, CALL_AUD_SAMPLES);
+          const pkt = encodeImaAdpcmCallPacket(frame, callTxAudioSeq++);
+          if (bleCallAudioQueue.length >= 4) bleCallAudioQueue.shift();
+          bleCallAudioQueue.push(pkt);
+          pumpBleTx();
+        }
+      }
+      callResampPhase -= len;
+      if (callResampPhase < 0) callResampPhase = 0;
+    };
+    callMicSrc.connect(callMicNode);
+    // Connect through a zero-gain sink so Chrome keeps ScriptProcessor ticking without local mic echo
+    const zeroGain = callAudioCtx.createGain();
+    zeroGain.gain.value = 0;
+    callMicNode.connect(zeroGain);
+    zeroGain.connect(callAudioCtx.destination);
+  }
+  updateSecCamUi();
+}
+
+function captureAndSendPhoneFrame() {
+  if (!callActive || !callPhoneCamOn || bleOtaRunning || callVidSending) return;
+  if (!bleDev?.gatt?.connected || !bleRxChar) return;
+  if (bleCallVideoQueue.length > 0) return; // Adaptive: wait until previous frame finishes TX!
+  const pip = $('phoneSelfPip');
+  if (!pip || pip.videoWidth === 0 || pip.videoHeight === 0) return;
+
+  if (!callSnapCanvas) {
+    callSnapCanvas = document.createElement('canvas');
+    callSnapCanvas.width = 160;
+    callSnapCanvas.height = 120;
+    callSnapCtx = callSnapCanvas.getContext('2d');
+  }
+
+  // Center-crop phone camera cleanly to 4:3 (160x120) so image is never stretched on StackChan LCD
+  const vw = pip.videoWidth, vh = pip.videoHeight;
+  const targetRatio = 160 / 120;
+  let sx = 0, sy = 0, sw = vw, sh = vh;
+  if (vw / vh > targetRatio) {
+    sw = vh * targetRatio;
+    sx = (vw - sw) * 0.5;
+  } else {
+    sh = vw / targetRatio;
+    sy = (vh - sh) * 0.5;
+  }
+  callSnapCtx.save();
+  if (callFacing === 'user') {
+    callSnapCtx.translate(160, 0);
+    callSnapCtx.scale(-1, 1);
+  }
+  callSnapCtx.drawImage(pip, sx, sy, sw, sh, 0, 0, 160, 120);
+  callSnapCtx.restore();
+
+  callVidSending = true;
+  callSnapCanvas.toBlob(async (blob) => {
+    try {
+      if (!blob || !callActive || bleOtaRunning) return;
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      if (bytes.length < 16 || bytes.length > 32000) return;
+      const fid = (callTxFrameId++) & 0xFF;
+      const total = bytes.length;
+      const MAX_CHUNK = 216;
+      for (let off = 0; off < total; off += MAX_CHUNK) {
+        const len = Math.min(MAX_CHUNK, total - off);
+        const pkt = new Uint8Array(9 + len);
+        pkt[0] = 0x50; // 'P'
+        pkt[1] = 0x56; // 'V'
+        pkt[2] = fid;
+        pkt[3] = total & 0xFF;
+        pkt[4] = (total >> 8) & 0xFF;
+        pkt[5] = off & 0xFF;
+        pkt[6] = (off >> 8) & 0xFF;
+        pkt[7] = len & 0xFF;
+        pkt[8] = (len >> 8) & 0xFF;
+        pkt.set(bytes.subarray(off, off + len), 9);
+        bleCallVideoQueue.push(pkt);
+      }
+      pumpBleTx();
+
+      const now = performance.now();
+      if (!callTxFpsWindowMs) callTxFpsWindowMs = now;
+      callTxFpsCount++;
+      if (now - callTxFpsWindowMs >= 1000) {
+        callLastTxFps = (callTxFpsCount * 1000) / (now - callTxFpsWindowMs);
+        callTxFpsCount = 0;
+        callTxFpsWindowMs = now;
+      }
+      if ($('callUpStats')) {
+        $('callUpStats').textContent = `Phone→Bot: ${callLastTxFps > 0 ? callLastTxFps.toFixed(1) + ' fps · ' : ''}${(total / 1024).toFixed(1)} KB`;
+      }
+    } finally {
+      callVidSending = false;
+    }
+  }, 'image/jpeg', 0.34);
+}
+
+async function startVideoCall() {
+  if (!bleDev?.gatt?.connected || !bleRxChar) {
+    logLine('Connect BLE first to start a Video Call.');
+    return;
+  }
+  try {
+    callActive = true;
+    bleCallAudioQueue = [];
+    bleCallVideoQueue = [];
+    callTxFpsCount = 0;
+    callTxFpsWindowMs = 0;
+    callLastTxFps = 0;
+    $('camStats').textContent = 'Starting Video Call...';
+    $('camLiveLabel').textContent = 'CALLING';
+    $('camPlaceholder').innerHTML = 'Requesting phone camera &amp; mic...';
+
+    await restartPhoneCallMedia();
+
+    // Switch StackChan into Mode 5 (Full-Duplex Video Call) and push config
+    sendOut(new Uint8Array([0x0E, 5]));
+    sendCallConfig();
+
+    if (callVidLoopTimer) clearInterval(callVidLoopTimer);
+    callVidLoopTimer = setInterval(captureAndSendPhoneFrame, 120);
+    updateSecCamUi();
+  } catch (e) {
+    callActive = false;
+    logLine('Video Call start failed: ' + (e?.message || e));
+    $('camStats').textContent = 'Mic/Cam Denied';
+    $('camPlaceholder').innerHTML = `<strong>Phone camera/mic error</strong><br><span style="font-size:0.75rem">${e?.message || e}</span>`;
+    setScreenMode(3);
+  }
+}
+
+function stopVideoCall(notifyDevice = true) {
+  callActive = false;
+  callVidSending = false;
+  if (callVidLoopTimer) { clearInterval(callVidLoopTimer); callVidLoopTimer = null; }
+  bleCallAudioQueue = [];
+  bleCallVideoQueue = [];
+  if (callMicNode) { try { callMicNode.disconnect(); } catch (_) {} callMicNode = null; }
+  if (callMicSrc)  { try { callMicSrc.disconnect(); }  catch (_) {} callMicSrc = null; }
+  if (callStream) {
+    callStream.getTracks().forEach(t => t.stop());
+    callStream = null;
+  }
+  const pip = $('phoneSelfPip');
+  if (pip) { pip.srcObject = null; pip.style.display = 'none'; }
+  if ($('callUpStats')) $('callUpStats').textContent = 'TX: —';
+  if (notifyDevice && curScreenMode === 5) {
+    sendOut(new Uint8Array([0x0E, 3]));
+  }
 }
 
 function onCamStatusPacket(flags, err16, qual) {
@@ -1296,7 +1776,7 @@ function onCamStatusPacket(flags, err16, qual) {
   const ledsOn = !!(flags & 2);
   const scrOn  = !!(flags & 4);
   const isQvga = !!(flags & 8);
-  if (curScreenMode === 4) {
+  if (curScreenMode === 4 || curScreenMode === 5) {
     if (err16 !== 0) {
       $('camStats').textContent = `Cam Init Err 0x${err16.toString(16)}`;
       $('camLiveLabel').textContent = 'CAM ERR';
@@ -1305,11 +1785,11 @@ function onCamStatusPacket(flags, err16, qual) {
       $('camPlaceholder').style.display = 'block';
       $('camPlaceholder').innerHTML = `<strong>Camera init failed (0x${err16.toString(16)})</strong><br><span style="font-size:0.75rem">Toggle Camera OFF/ON to retry.</span>`;
     } else if (!camRun) {
-      $('camStats').textContent = `Camera OFF · LEDs ${ledsOn ? 'ON' : 'OFF'}`;
+      $('camStats').textContent = curScreenMode === 5 ? 'Video Call · Robot Cam OFF' : `Camera OFF · LEDs ${ledsOn ? 'ON' : 'OFF'}`;
       $('camLiveLabel').textContent = 'CAM OFF';
       $('camRecDot').className = 'rec-dot';
     } else {
-      $('camMetaPill').textContent = `${isQvga ? '320×240' : '160×120'} · Q${qual}`;
+      $('camMetaPill').textContent = `${(curScreenMode === 4 && isQvga) ? '320×240' : '160×120'} · Q${qual}`;
     }
     void scrOn;
   }
@@ -1347,16 +1827,20 @@ function onCamJpegChunk(frameId, totalLen, pktOff, data) {
         camFpsCount = 0;
         camFpsWindowMs = now;
       }
-      const resStr = ($('camResSelect')?.value === '1') ? '320×240' : '160×120';
+      const resStr = (curScreenMode === 4 && $('camResSelect')?.value === '1') ? '320×240' : '160×120';
       $('camRecDot').className = 'rec-dot live';
-      $('camLiveLabel').textContent = 'LIVE';
+      $('camLiveLabel').textContent = curScreenMode === 5 ? 'CALL' : 'LIVE';
       $('camMetaPill').textContent = `${resStr} · ${(jpg.length / 1024).toFixed(1)} KB`;
-      $('camStats').textContent = `${camLastFps > 0 ? camLastFps.toFixed(1) + ' fps · ' : ''}${(jpg.length / 1024).toFixed(1)} KB`;
+      $('camStats').textContent = `${curScreenMode === 5 ? 'Bot→Phone: ' : ''}${camLastFps > 0 ? camLastFps.toFixed(1) + ' fps · ' : ''}${(jpg.length / 1024).toFixed(1)} KB`;
     }
   }
 }
 
 function setScreenMode(mode) {
+  const prev = curScreenMode;
+  if (prev === 5 && mode !== 5 && callActive) {
+    stopVideoCall(false);
+  }
   curScreenMode = mode;
   document.querySelectorAll('#modeButtons button').forEach(b => {
     b.classList.toggle('active', parseInt(b.dataset.mode, 10) === mode);
@@ -1370,6 +1854,9 @@ function setScreenMode(mode) {
       $('camLiveLabel').textContent = 'STARTING';
       $('camPlaceholder').innerHTML = 'Starting StackChan camera...';
     }
+  } else if (mode === 5) {
+    if (bleMicRunning) stopBleMicDance(false);
+    startVideoCall();
   } else {
     sendOut(new Uint8Array([0x0E, mode]));
     resetCamViewerState('Standby');
@@ -2152,15 +2639,18 @@ async function flashViaBleOta() {
     return;
   }
   if (bleMicRunning) await stopBleMicDance(true);
+  if (typeof stopVideoCall === 'function' && callActive) stopVideoCall(false);
   if (typeof stopCamJoystick === 'function') stopCamJoystick();
-  // Always stop any active Security Camera / BLE video stream (even if page was refreshed while device stayed in Cam mode!)
+  bleCallAudioQueue = [];
+  bleCallVideoQueue = [];
+  // Always stop any active Security Camera / Video Call stream (even if page was refreshed while device stayed in Cam/Call mode!)
   {
     const stopCamFrame = new Uint8Array(1 + PAYLOAD_LEN);
     stopCamFrame[0] = VENDOR_MAGIC;
-    stopCamFrame[1] = 0x0E; // CMD_SET_SCREEN_MODE -> 3 (Xmas Tree, exits Security Cam cleanly)
+    stopCamFrame[1] = 0x0E; // CMD_SET_SCREEN_MODE -> 3 (Xmas Tree, exits Security Cam / Video Call cleanly)
     stopCamFrame[2] = 3;
     try { await bleWriteRaw(stopCamFrame, true); } catch (_) {}
-    await new Promise(r => setTimeout(r, 400));
+    await new Promise(r => setTimeout(r, 450));
   }
   bleOtaRunning = true;
   bleTxQueue = [];
