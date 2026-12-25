@@ -233,7 +233,7 @@
 <body>
 
 <header>
-  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.5.0</span></h1>
+  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.5.1</span></h1>
   <div class="row">
     <button id="btnConnectBle" class="primary">Connect BLE</button>
     <button id="btnConnectUsb">WebUSB</button>
@@ -293,6 +293,11 @@
       <option value="20">Q20 Faster</option>
       <option value="30" selected>Q30 Balanced</option>
       <option value="45">Q45 Sharper</option>
+    </select>
+    <select id="camExpSelect" onchange="sendSecCamConfig()" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:6px 8px;font-size:0.82rem" title="GC0308 Auto-Exposure Boost">
+      <option value="0" selected>☀ Indoor Bright (3×)</option>
+      <option value="1">🌙 Night Boost (4×)</option>
+      <option value="2">🌤 Normal</option>
     </select>
     <button id="btnCamMirror" onclick="toggleSecCamMirror()" disabled title="Horizontal mirror">⇄ Mirror</button>
     <button id="btnCamFlip" onclick="toggleSecCamFlip()" disabled title="Vertical flip">⇅ Flip</button>
@@ -427,7 +432,7 @@
 
 <!-- Firmware Flasher & Download -->
 <div class="card">
-  <h2><span>Firmware Flasher (v0.5.0 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
+  <h2><span>Firmware Flasher (v0.5.1 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
   <div class="row" style="margin-bottom:8px">
     <button id="btnFlashBle" class="primary" onclick="flashViaBleOta()" disabled title="Wireless OTA update over BLE (requires v0.3.2+)">⚡ Flash via BLE OTA</button>
     <button id="btnBootMode" onclick="enterBootloader()" disabled title="Reboot StackChan into Download Mode over USB/BLE">Reboot to Download Mode</button>
@@ -1074,7 +1079,8 @@ function resetCamViewerState(label = 'Standby') {
 function sendSecCamConfig() {
   const res = parseInt($('camResSelect')?.value || '0', 10) ? 1 : 0;
   const qual = parseInt($('camQualSelect')?.value || '30', 10);
-  const ori = (secCamMirror ? 1 : 0) | (secCamFlip ? 2 : 0);
+  const expMode = parseInt($('camExpSelect')?.value || '0', 10) & 0x03;
+  const ori = (secCamMirror ? 1 : 0) | (secCamFlip ? 2 : 0) | (expMode << 2);
   sendOut(new Uint8Array([
     0x11,
     secCamPowerOn ? 1 : 0,

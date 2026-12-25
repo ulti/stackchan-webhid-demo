@@ -59,18 +59,21 @@ public:
         uint8_t newRes = (resMode != 0) ? 1 : 0;
         uint8_t newQ = (quality >= 10 && quality <= 80) ? quality : _quality;
         uint8_t newOri = orientFlags & 0x03;
+        uint8_t newExp = (orientFlags >> 2) & 0x03; // 0=Indoor Bright, 1=Night Boost, 2=Normal
 
         bool changed = (camOn != _camEnabled) ||
                        (ledsOn != _ledsEnabled) ||
                        (screenOn != _screenEnabled) ||
                        (newRes != _resMode) ||
-                       (newOri != _orientFlags);
+                       (newOri != _orientFlags) ||
+                       (newExp != _expMode);
         _camEnabled = camOn;
         _ledsEnabled = ledsOn;
         _screenEnabled = screenOn;
         _resMode = newRes;
         _quality = newQ;
         _orientFlags = newOri;
+        _expMode = newExp;
         if (changed) {
             _hwDirty = true;
             _standbyDirty = true;
@@ -162,10 +165,13 @@ public:
                 if (s) {
                     s->set_hmirror(s, (_orientFlags & 1) ? 1 : 0);
                     s->set_vflip(s, (_orientFlags & 2) ? 1 : 0);
+                    applyGc0308ExposureTuning(s, _expMode);
                 }
-                // Warm up 1 frame so exposure settles
-                camera_fb_t* f = esp_camera_fb_get();
-                if (f) esp_camera_fb_return(f);
+                // Warm up 2 frames so auto-exposure ramps cleanly
+                for (int i = 0; i < 2; ++i) {
+                    camera_fb_t* f = esp_camera_fb_get();
+                    if (f) esp_camera_fb_return(f);
+                }
             } else {
                 _camRunning = false;
                 M5.In_I2C.begin();
@@ -241,7 +247,7 @@ public:
 
         // Render local viewfinder on StackChan's SPI display (zero I2C used!)
         if (_screenEnabled && _disp) {
-            renderLocalViewfinder(fb, bleConn);
+            renderLocalViewfinder(fb);
         }
 
         // Software-encode JPEG & queue for chunked BLE streaming when connected
@@ -376,7 +382,51 @@ private:
         _disp->drawString("Manual pan/tilt only · Control via BLE", 160, 188);
     }
 
-    void renderLocalViewfinder(const camera_fb_t* fb, bool bleConn) {
+    // Tune GC0308 auto-exposure target (0xD3), max exposure lines (0xE6..0xEB, 0xEC),
+    // and digital/analog gain caps (0xEE/0xEF) so indoor scenes are bright instead of dim!
+    static void applyGc0308ExposureTuning(sensor_t* s, uint8_t expMode) {
+        if (!s || !s->set_reg) return;
+        s->set_exposure_ctrl(s, 1);
+        s->set_gain_ctrl(s, 1);
+        s->set_whitebal(s, 1);
+        s->set_reg(s, 0xFE, 0xFF, 0x00); // Select Page 0
+
+        // Multiples of 120-line anti-flicker step (stock caps exp_level_3/4 at 0x01E0 = 480 lines!)
+        uint8_t  targetY  = 0x70; // 112/255 (stock 0x48 = 72)
+        uint16_t expLvl3  = 0x03C0; // 960 lines (2x light)
+        uint16_t expLvl4  = 0x05A0; // 1440 lines (3x light)
+        uint8_t  maxPostG = 0xD8; // stock 0xA0
+        uint8_t  maxPreG  = 0x60; // stock 0x40
+
+        if (expMode == 1) {
+            // Night Boost: up to 4x exposure + high gain ceiling
+            targetY  = 0x84; // 132/255
+            expLvl3  = 0x05A0; // 1440 lines (3x)
+            expLvl4  = 0x0780; // 1920 lines (4x)
+            maxPostG = 0xF0;
+            maxPreG  = 0x78;
+        } else if (expMode == 2) {
+            // Normal / Daylight-friendly
+            targetY  = 0x58; // 88/255
+            expLvl3  = 0x02D0; // 720 lines (1.5x)
+            expLvl4  = 0x03C0; // 960 lines (2x)
+            maxPostG = 0xC0;
+            maxPreG  = 0x50;
+        }
+
+        s->set_reg(s, 0xD3, 0xFF, targetY);
+        s->set_reg(s, 0xE6, 0xFF, 0x01); // exp_level_2 = 480 lines
+        s->set_reg(s, 0xE7, 0xFF, 0xE0);
+        s->set_reg(s, 0xE8, 0xFF, static_cast<uint8_t>((expLvl3 >> 8) & 0xFF));
+        s->set_reg(s, 0xE9, 0xFF, static_cast<uint8_t>(expLvl3 & 0xFF));
+        s->set_reg(s, 0xEA, 0xFF, static_cast<uint8_t>((expLvl4 >> 8) & 0xFF));
+        s->set_reg(s, 0xEB, 0xFF, static_cast<uint8_t>(expLvl4 & 0xFF));
+        s->set_reg(s, 0xEC, 0x30, 0x30); // Enable AEC stepping up to exp_level_4
+        s->set_reg(s, 0xEE, 0xFF, maxPostG);
+        s->set_reg(s, 0xEF, 0xFF, maxPreG);
+    }
+
+    void renderLocalViewfinder(const camera_fb_t* fb) {
         if (!_disp || !fb || !fb->buf) return;
         const uint16_t* src = reinterpret_cast<const uint16_t*>(fb->buf);
 
@@ -399,21 +449,6 @@ private:
             }
             _disp->endWrite();
         }
-
-        // Crisp minimal HUD overlay in top corners
-        _disp->fillRoundRect(6, 6, 98, 20, 5, 0x1082);
-        _disp->fillCircle(16, 16, 4, 0xF800); // Red REC dot
-        _disp->setTextDatum(lgfx::middle_left);
-        _disp->setTextSize(1);
-        _disp->setTextColor(0xFFFF, 0x1082);
-        char badge[24];
-        snprintf(badge, sizeof(badge), "CAM %.0ffps", _measuredFps);
-        _disp->drawString(badge, 26, 16);
-
-        _disp->fillRoundRect(240, 6, 74, 20, 5, 0x1082);
-        _disp->setTextDatum(lgfx::middle_right);
-        _disp->setTextColor(bleConn ? 0x37E6 : 0xAD55, 0x1082);
-        _disp->drawString(bleConn ? "BLE LIVE" : "LOCAL", 308, 16);
     }
 
     lgfx::LovyanGFX* _disp = nullptr;
@@ -424,6 +459,7 @@ private:
     uint8_t   _resMode = 0;          // 0=160x120 Fast, 1=320x240 Sharp
     uint8_t   _quality = 30;         // fmt2jpg 1..100 (higher = sharper)
     uint8_t   _orientFlags = 0;      // bit0=hmirror, bit1=vflip
+    uint8_t   _expMode = 0;          // 0=Indoor Bright (default), 1=Night Boost, 2=Normal
     uint8_t   _ledR = 16, _ledG = 68, _ledB = 28;
 
     bool      _camRunning = false;
