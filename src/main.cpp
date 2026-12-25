@@ -189,7 +189,7 @@ static void switchToMic() {
     auto micCfg = M5.Mic.config();
     micCfg.sample_rate = 24000;
     micCfg.over_sampling = 1;
-    micCfg.magnification = 8;
+    micCfg.magnification = 16;
     micCfg.dma_buf_count = 6;
     micCfg.dma_buf_len = 128;
     M5.Mic.config(micCfg);
@@ -1137,21 +1137,21 @@ void setup() {
     sBleSerial.begin("StackChan BLE");
     sBleOta.begin(M5StackChan.Display(), sBleSerial);
 
-    xTaskCreatePinnedToCore(audioFeedTask, "audio_feed", 4096, nullptr, 2, nullptr, 0);
-
     sSpectrum.begin();
     sAvatar.begin(M5StackChan.Display());
     sViz.begin(M5StackChan.Display());
     if (sScreenMode == 1) {
         sViz.enterVisualizerMode();
     }
+
+    xTaskCreatePinnedToCore(audioFeedTask, "audio_feed", 4096, nullptr, 2, nullptr, 0);
     sLastInteractionMs = millis();
 
     // Gentle home pose & startup chime
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan Mic v0.3.5", 3000);
+    setSpeech("StackChan Mic v0.3.6", 3000);
 }
 
 void loop() {

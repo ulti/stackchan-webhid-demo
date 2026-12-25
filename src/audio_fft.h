@@ -115,6 +115,8 @@ public:
             }
 
             // Group bins into 20 log bands
+            float rawBand[kBands];
+            float frameMax = 0.0f;
             for (size_t b = 0; b < kBands; ++b) {
                 uint8_t b0 = _bandEdge[b];
                 uint8_t b1 = _bandEdge[b + 1];
@@ -123,15 +125,28 @@ public:
                     float m = sqrtf(_re[k] * _re[k] + _im[k] * _im[k]);
                     if (m > maxMag) maxMag = m;
                 }
-                // Log compression + treble tilt (with gentle noise gate in mic mode)
-                float tilt = 1.0f + 0.06f * static_cast<float>(b);
+                float tilt = 1.0f + 0.07f * static_cast<float>(b);
+                rawBand[b] = maxMag * tilt;
+                if (rawBand[b] > frameMax) frameMax = rawBand[b];
+            }
+
+            if (isMic) {
+                // Fast-attack, slow-release AGC so whispers, voice, and loud music all fill the box cleanly
+                if (frameMax > _micAgc) {
+                    _micAgc = _micAgc * 0.50f + frameMax * 0.50f;
+                } else {
+                    _micAgc = _micAgc * 0.985f + frameMax * 0.015f;
+                }
+                if (_micAgc < 0.006f) _micAgc = 0.006f;
+            }
+
+            for (size_t b = 0; b < kBands; ++b) {
                 float norm;
                 if (isMic) {
-                    float gated = maxMag - 0.012f;
-                    if (gated < 0.0f) gated = 0.0f;
-                    norm = log1pf(gated * 3.8f * tilt) / 2.6f;
+                    float rel = rawBand[b] / _micAgc;
+                    norm = log1pf(rel * 4.5f) * (1.0f / 1.70475f); // 1 / ln(5.5)
                 } else {
-                    norm = log1pf(maxMag * 0.45f * tilt) / 3.2f;
+                    norm = log1pf(rawBand[b] * 0.45f) / 3.2f;
                 }
                 if (norm > 1.0f) norm = 1.0f;
                 if (norm < 0.0f) norm = 0.0f;
@@ -185,4 +200,5 @@ private:
     float _im[kN] = {};
     float _bars[kBands] = {};
     float _peaks[kBands] = {};
+    float _micAgc = 0.02f;
 };
