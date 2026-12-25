@@ -4,6 +4,7 @@
 #include <USBHID.h>
 #include <USBVendor.h>
 #include <USBAudioCard.h>
+#include <BLE.h>
 #include <esp32-hal-tinyusb.h>
 
 extern "C" {
@@ -108,6 +109,7 @@ public:
 static StackChanWebHID sWebHid;
 static USBVendor sVendor;
 static USBAudioCard sAudio(48000, UAC_BPS_16, UAC_SPK_STEREO, UAC_MIC_NONE);
+static BLEStream sBleSerial(512);
 static AudioSpectrum256 sSpectrum;
 static StackChanVisualizer sViz;
 static uint8_t sScreenMode = 1; // 0=Face, 1=60Hz 3D Accel+Spectrum Viz, 2=Combo
@@ -840,6 +842,40 @@ static void sendHidTelemetry(uint32_t now) {
             sVendor.flush();
         }
     }
+
+    // Also stream over BLE NUS serial at ~10 Hz when a BLE client is connected
+    static uint32_t lastBleTxMs = 0;
+    if (sBleSerial.isConnected() && (now - lastBleTxMs >= 100)) {
+        lastBleTxMs = now;
+        uint8_t frame[1 + kPayloadSize];
+        frame[0] = kVendorMagic;
+        memcpy(frame + 1, p, kPayloadSize);
+        sBleSerial.write(frame, sizeof(frame));
+    }
+}
+
+static void pollBleSerial() {
+    static uint8_t rxBuf[1 + kPayloadSize];
+    static size_t rxPos = 0;
+    while (sBleSerial.available() > 0) {
+        int b = sBleSerial.read();
+        if (b < 0) break;
+        uint8_t byteVal = static_cast<uint8_t>(b);
+        if (rxPos == 0) {
+            if (byteVal != kVendorMagic) continue;
+            rxBuf[rxPos++] = byteVal;
+        } else {
+            rxBuf[rxPos++] = byteVal;
+            if (rxPos == sizeof(rxBuf)) {
+                OutPacket pkt{};
+                memcpy(pkt.data, rxBuf + 1, kPayloadSize);
+                rxPos = 0;
+                if (pkt.data[0] != 0x00) {
+                    handleHidPacket(pkt);
+                }
+            }
+        }
+    }
 }
 
 static void pollVendorUsb() {
@@ -909,6 +945,9 @@ void setup() {
     sAudio.begin();
     sUsbBeginOk = USB.begin();
 
+    // Start BLE Nordic UART Service (NUS) for wireless Web Bluetooth control
+    sBleSerial.begin("StackChan BLE");
+
     xTaskCreatePinnedToCore(audioFeedTask, "audio_feed", 4096, nullptr, 2, nullptr, 0);
 
     sSpectrum.begin();
@@ -923,7 +962,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan Viz v0.3.0", 3000);
+    setSpeech("StackChan BLE v0.3.1", 3000);
 }
 
 void loop() {
@@ -944,8 +983,9 @@ void loop() {
         handleHidPacket(pkt);
     }
 
-    // Process incoming WebUSB Vendor (cls=0xFF) commands
+    // Process incoming WebUSB Vendor (cls=0xFF) & BLE NUS Serial commands
     pollVendorUsb();
+    pollBleSerial();
 
     updatePetBehaviors(now);
     updateAudio(now);
@@ -963,7 +1003,7 @@ void loop() {
         sSpectrum.update(now);
 
         if (sScreenMode == 1) {
-            sViz.drawVisualizerFrame(sAxF, sAyF, sAzF, sSpectrum, sMeasuredFps, (bool)USB, now);
+            sViz.drawVisualizerFrame(sAxF, sAyF, sAzF, sSpectrum, sMeasuredFps, (bool)USB || sBleSerial.isConnected(), now);
         } else {
             // Live lip-sync when USB Audio is actively streaming
             if (now - sLastAudioMs < 180) {
@@ -972,7 +1012,7 @@ void loop() {
                 sAudioLevel *= 0.7f;
                 sFace.mouthOpen = (sAudioLevel > 0.03f) ? sAudioLevel : sManualMouthOpen;
             }
-            sFace.hidConnected = (bool)USB;
+            sFace.hidConnected = (bool)USB || sBleSerial.isConnected();
             sFace.usbBeginOk = sUsbBeginOk;
             sFace.hidDescReq = sDescRequested;
             sFace.petMode = sPetMode;

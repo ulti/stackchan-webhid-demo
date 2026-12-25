@@ -176,10 +176,11 @@
 <body>
 
 <header>
-  <h1><span class="dot" id="statusDot"></span> StackChan USB <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.3.0</span></h1>
+  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.3.1</span></h1>
   <div class="row">
-    <button id="btnConnectUsb" class="primary">Connect WebUSB</button>
-    <button id="btnConnect">Connect WebHID</button>
+    <button id="btnConnectBle" class="primary">Connect BLE</button>
+    <button id="btnConnectUsb">WebUSB</button>
+    <button id="btnConnect">WebHID</button>
   </div>
 </header>
 
@@ -326,7 +327,7 @@
 
 <!-- Firmware Flasher & Download -->
 <div class="card">
-  <h2><span>Firmware Flasher (v0.3.0 · ESP32-S3 · 0x0)</span><span id="flashStatus">Ready</span></h2>
+  <h2><span>Firmware Flasher (v0.3.1 · ESP32-S3 · 0x0)</span><span id="flashStatus">Ready</span></h2>
   <div class="row" style="margin-bottom:8px">
     <button id="btnBootMode" onclick="enterBootloader()" disabled title="Reboot StackChan into Download Mode over USB">Reboot to Download Mode</button>
   </div>
@@ -353,12 +354,24 @@ const REPORT_IN  = 1;
 const PAYLOAD_LEN = 31;
 const VENDOR_MAGIC = 0x53;
 
+// Nordic UART Service (NUS) UUIDs for BLE Serial (Web Bluetooth)
+const NUS_SERVICE_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+const NUS_RX_CHAR_UUID = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+const NUS_TX_CHAR_UUID = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+
 let device = null;       // WebHID HIDDevice
 let usbDev = null;       // WebUSB USBDevice (cls=0xFF vendor interface)
 let usbIface = -1;
 let usbEpIn = -1;
 let usbEpOut = -1;
 let usbReading = false;
+
+let bleDev = null;       // Web Bluetooth BluetoothDevice
+let bleRxChar = null;    // NUS RX (Phone -> StackChan)
+let bleTxChar = null;    // NUS TX (StackChan -> Phone)
+let bleTxQueue = [];
+let bleTxBusy = false;
+let bleRxStash = new Uint8Array(0);
 
 let curExpr = 0;
 let curMouth = 0;
@@ -378,17 +391,54 @@ function logLine(msg) {
   $('log').textContent = msg;
 }
 
-if (!('hid' in navigator) && !('usb' in navigator)) {
-  showWarn('Neither WebUSB nor WebHID is available here. Use Chrome/Edge over HTTPS or localhost.');
+if (!('bluetooth' in navigator) && !('hid' in navigator) && !('usb' in navigator)) {
+  showWarn('No Web Bluetooth, WebUSB, or WebHID available here. Use Chrome/Edge over HTTPS or localhost.');
 }
 
 function isConnected() {
-  return (device && device.opened) || (usbDev && usbDev.opened && usbEpOut >= 0);
+  return (bleDev && bleDev.gatt?.connected && bleRxChar) ||
+         (usbDev && usbDev.opened && usbEpOut >= 0) ||
+         (device && device.opened);
+}
+
+async function pumpBleTx() {
+  if (bleTxBusy || !bleRxChar || !bleDev?.gatt?.connected) return;
+  bleTxBusy = true;
+  try {
+    while (bleTxQueue.length > 0 && bleRxChar && bleDev?.gatt?.connected) {
+      const frame = bleTxQueue.shift();
+      if (bleRxChar.writeValueWithoutResponse) {
+        await bleRxChar.writeValueWithoutResponse(frame);
+      } else {
+        await bleRxChar.writeValue(frame);
+      }
+    }
+  } catch (e) {
+    logLine('BLE TX error: ' + e.message);
+  } finally {
+    bleTxBusy = false;
+  }
 }
 
 async function sendOut(bytes) {
   const buf = new Uint8Array(PAYLOAD_LEN);
   buf.set(bytes.slice(0, PAYLOAD_LEN));
+
+  // Prefer BLE Serial when connected (wireless & rock-solid)
+  if (bleDev && bleDev.gatt?.connected && bleRxChar) {
+    const frame = new Uint8Array(1 + PAYLOAD_LEN);
+    frame[0] = VENDOR_MAGIC;
+    frame.set(buf, 1);
+    // Coalesce queued head-move packets (0x01) so touchpad dragging stays lag-free
+    if (buf[0] === 0x01 && bleTxQueue.length > 0 && bleTxQueue[bleTxQueue.length - 1][1] === 0x01) {
+      bleTxQueue[bleTxQueue.length - 1] = frame;
+    } else {
+      if (bleTxQueue.length > 16) bleTxQueue.shift();
+      bleTxQueue.push(frame);
+    }
+    pumpBleTx();
+    return;
+  }
 
   if (usbDev && usbDev.opened && usbEpOut >= 0) {
     const frame = new Uint8Array(1 + PAYLOAD_LEN);
@@ -422,6 +472,60 @@ function setU16(arr, offset, val) {
   arr[offset] = v & 0xFF;
   arr[offset + 1] = (v >> 8) & 0xFF;
 }
+
+// Connect / Disconnect BLE Serial (Nordic UART Service via Web Bluetooth)
+$('btnConnectBle').addEventListener('click', async () => {
+  if (bleDev && bleDev.gatt?.connected) {
+    bleDev.gatt.disconnect();
+    return;
+  }
+  if (!('bluetooth' in navigator)) {
+    logLine('Web Bluetooth not available in this browser.');
+    return;
+  }
+  try {
+    logLine('Scanning for StackChan BLE...');
+    const d = await navigator.bluetooth.requestDevice({
+      filters: [{ services: [NUS_SERVICE_UUID] }, { namePrefix: 'StackChan' }],
+      optionalServices: [NUS_SERVICE_UUID]
+    });
+    d.addEventListener('gattserverdisconnected', () => {
+      bleRxChar = null;
+      bleTxChar = null;
+      bleTxQueue = [];
+      bleRxStash = new Uint8Array(0);
+      updateConnUi();
+      logLine('BLE disconnected.');
+    });
+    const server = await d.gatt.connect();
+    const service = await server.getPrimaryService(NUS_SERVICE_UUID);
+    bleRxChar = await service.getCharacteristic(NUS_RX_CHAR_UUID);
+    bleTxChar = await service.getCharacteristic(NUS_TX_CHAR_UUID);
+    bleDev = d;
+    bleRxStash = new Uint8Array(0);
+
+    bleTxChar.addEventListener('characteristicvaluechanged', (ev) => {
+      const dv = ev.target.value;
+      const chunk = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
+      const combined = new Uint8Array(bleRxStash.length + chunk.length);
+      combined.set(bleRxStash, 0);
+      combined.set(chunk, bleRxStash.length);
+      let off = 0;
+      while (off + 1 + PAYLOAD_LEN <= combined.length) {
+        if (combined[off] !== VENDOR_MAGIC) { off++; continue; }
+        const payload = combined.slice(off + 1, off + 1 + PAYLOAD_LEN);
+        parseTelemetry(new DataView(payload.buffer));
+        off += 1 + PAYLOAD_LEN;
+      }
+      bleRxStash = combined.slice(off);
+    });
+    await bleTxChar.startNotifications();
+    updateConnUi();
+    logLine(`BLE Serial Connected: ${d.name || 'StackChan BLE'}`);
+  } catch (e) {
+    logLine('BLE connect failed: ' + e.message);
+  }
+});
 
 // Connect / Disconnect WebUSB (cls=0xFF Vendor interface)
 $('btnConnectUsb').addEventListener('click', async () => {
@@ -564,13 +668,16 @@ navigator.hid?.addEventListener('disconnect', e => {
 });
 
 function updateConnUi() {
+  const bleOn = !!(bleDev && bleDev.gatt?.connected && bleRxChar);
   const usbOn = !!(usbDev && usbDev.opened);
   const hidOn = !!(device && device.opened);
-  const anyOn = usbOn || hidOn;
+  const anyOn = bleOn || usbOn || hidOn;
   $('statusDot').className = anyOn ? 'dot ok' : 'dot';
-  $('btnConnectUsb').textContent = usbOn ? 'Disconnect WebUSB' : 'Connect WebUSB';
-  $('btnConnectUsb').className = usbOn ? 'danger' : 'primary';
-  $('btnConnect').textContent = hidOn ? 'Disconnect WebHID' : 'Connect WebHID';
+  $('btnConnectBle').textContent = bleOn ? 'Disconnect BLE' : 'Connect BLE';
+  $('btnConnectBle').className = bleOn ? 'danger' : 'primary';
+  $('btnConnectUsb').textContent = usbOn ? 'Disconnect USB' : 'WebUSB';
+  $('btnConnectUsb').className = usbOn ? 'danger' : '';
+  $('btnConnect').textContent = hidOn ? 'Disconnect HID' : 'WebHID';
   $('btnConnect').className = hidOn ? 'danger' : '';
   $('btnBootMode').disabled = !anyOn;
 }
