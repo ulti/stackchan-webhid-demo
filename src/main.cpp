@@ -20,6 +20,7 @@ uint32_t tud_vendor_n_read(uint8_t idx, void* buffer, uint32_t bufsize);
 #include "avatar_renderer.h"
 #include "audio_fft.h"
 #include "visualizer_renderer.h"
+#include "ble_ota.h"
 
 using namespace sc_hid;
 
@@ -109,7 +110,8 @@ public:
 static StackChanWebHID sWebHid;
 static USBVendor sVendor;
 static USBAudioCard sAudio(48000, UAC_BPS_16, UAC_SPK_STEREO, UAC_MIC_NONE);
-static BLEStream sBleSerial(512);
+static BLEStream sBleSerial(8192);
+static BleOtaReceiver sBleOta;
 static AudioSpectrum256 sSpectrum;
 static StackChanVisualizer sViz;
 static uint8_t sScreenMode = 1; // 0=Face, 1=60Hz 3D Accel+Spectrum Viz, 2=Combo
@@ -843,9 +845,9 @@ static void sendHidTelemetry(uint32_t now) {
         }
     }
 
-    // Also stream over BLE NUS serial at ~10 Hz when a BLE client is connected
+    // Also stream over BLE NUS serial at ~10 Hz when a BLE client is connected (paused during BLE OTA)
     static uint32_t lastBleTxMs = 0;
-    if (sBleSerial.isConnected() && (now - lastBleTxMs >= 100)) {
+    if (!sBleOta.active() && sBleSerial.isConnected() && (now - lastBleTxMs >= 100)) {
         lastBleTxMs = now;
         uint8_t frame[1 + kPayloadSize];
         frame[0] = kVendorMagic;
@@ -854,13 +856,19 @@ static void sendHidTelemetry(uint32_t now) {
     }
 }
 
-static void pollBleSerial() {
+static void pollBleSerial(uint32_t now) {
     static uint8_t rxBuf[1 + kPayloadSize];
     static size_t rxPos = 0;
     while (sBleSerial.available() > 0) {
         int b = sBleSerial.read();
         if (b < 0) break;
         uint8_t byteVal = static_cast<uint8_t>(b);
+
+        // Route OTA packets (0x4F) or any bytes while OTA is active to BleOtaReceiver
+        if (rxPos == 0 && (sBleOta.active() || byteVal == BleOtaReceiver::kMagic)) {
+            if (sBleOta.feedByte(byteVal, now)) continue;
+        }
+
         if (rxPos == 0) {
             if (byteVal != kVendorMagic) continue;
             rxBuf[rxPos++] = byteVal;
@@ -945,8 +953,9 @@ void setup() {
     sAudio.begin();
     sUsbBeginOk = USB.begin();
 
-    // Start BLE Nordic UART Service (NUS) for wireless Web Bluetooth control
+    // Start BLE Nordic UART Service (NUS) for wireless Web Bluetooth control + BLE OTA
     sBleSerial.begin("StackChan BLE");
+    sBleOta.begin(M5StackChan.Display(), sBleSerial);
 
     xTaskCreatePinnedToCore(audioFeedTask, "audio_feed", 4096, nullptr, 2, nullptr, 0);
 
@@ -962,12 +971,22 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan BLE v0.3.1", 3000);
+    setSpeech("StackChan OTA v0.3.2", 3000);
 }
 
 void loop() {
     uint32_t now = millis();
     uint32_t nowUs = micros();
+
+    // Fast dedicated path during BLE OTA so flash writes & BLE RX run at full speed
+    pollBleSerial(now);
+    if (sBleOta.active()) {
+        if (sBleOta.tick(now) && sScreenMode == 1) {
+            sViz.enterVisualizerMode();
+        }
+        vTaskDelay(1);
+        return;
+    }
 
     // Poll M5 (display touch) every loop; throttle body Si12T touch I2C to 25 Hz during 60 Hz Viz
     M5.update();
@@ -983,9 +1002,8 @@ void loop() {
         handleHidPacket(pkt);
     }
 
-    // Process incoming WebUSB Vendor (cls=0xFF) & BLE NUS Serial commands
+    // Process incoming WebUSB Vendor (cls=0xFF) commands
     pollVendorUsb();
-    pollBleSerial();
 
     updatePetBehaviors(now);
     updateAudio(now);

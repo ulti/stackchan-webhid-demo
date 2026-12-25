@@ -176,7 +176,7 @@
 <body>
 
 <header>
-  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.3.1</span></h1>
+  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.3.2</span></h1>
   <div class="row">
     <button id="btnConnectBle" class="primary">Connect BLE</button>
     <button id="btnConnectUsb">WebUSB</button>
@@ -327,9 +327,10 @@
 
 <!-- Firmware Flasher & Download -->
 <div class="card">
-  <h2><span>Firmware Flasher (v0.3.1 · ESP32-S3 · 0x0)</span><span id="flashStatus">Ready</span></h2>
+  <h2><span>Firmware Flasher (v0.3.2 · BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
   <div class="row" style="margin-bottom:8px">
-    <button id="btnBootMode" onclick="enterBootloader()" disabled title="Reboot StackChan into Download Mode over USB">Reboot to Download Mode</button>
+    <button id="btnFlashBle" class="primary" onclick="flashViaBleOta()" disabled title="Wireless OTA update over BLE (requires v0.3.2+)">⚡ Flash via BLE OTA</button>
+    <button id="btnBootMode" onclick="enterBootloader()" disabled title="Reboot StackChan into Download Mode over USB/BLE">Reboot to Download Mode</button>
   </div>
   <div class="row" style="margin-bottom:8px">
     <button id="btnFlashSerial" class="primary" onclick="flashFirmware('serial')">⚡ Flash via Web Serial</button>
@@ -372,6 +373,8 @@ let bleTxChar = null;    // NUS TX (StackChan -> Phone)
 let bleTxQueue = [];
 let bleTxBusy = false;
 let bleRxStash = new Uint8Array(0);
+let bleOtaAckResolver = null;
+let bleOtaRunning = false;
 
 let curExpr = 0;
 let curMouth = 0;
@@ -511,11 +514,28 @@ $('btnConnectBle').addEventListener('click', async () => {
       combined.set(bleRxStash, 0);
       combined.set(chunk, bleRxStash.length);
       let off = 0;
-      while (off + 1 + PAYLOAD_LEN <= combined.length) {
-        if (combined[off] !== VENDOR_MAGIC) { off++; continue; }
-        const payload = combined.slice(off + 1, off + 1 + PAYLOAD_LEN);
-        parseTelemetry(new DataView(payload.buffer));
-        off += 1 + PAYLOAD_LEN;
+      while (off < combined.length) {
+        const magic = combined[off];
+        if (magic === 0x4F) { // BLE OTA ACK (7 bytes)
+          if (off + 7 > combined.length) break;
+          const respType = combined[off + 1];
+          const status = combined[off + 2];
+          const ackDv = new DataView(combined.buffer, combined.byteOffset + off + 3, 4);
+          const written = ackDv.getUint32(0, true);
+          off += 7;
+          if (bleOtaAckResolver) {
+            const fn = bleOtaAckResolver;
+            bleOtaAckResolver = null;
+            fn({ respType, status, written });
+          }
+        } else if (magic === VENDOR_MAGIC) { // Telemetry frame (32 bytes)
+          if (off + 1 + PAYLOAD_LEN > combined.length) break;
+          const payload = combined.slice(off + 1, off + 1 + PAYLOAD_LEN);
+          parseTelemetry(new DataView(payload.buffer));
+          off += 1 + PAYLOAD_LEN;
+        } else {
+          off++;
+        }
       }
       bleRxStash = combined.slice(off);
     });
@@ -680,6 +700,7 @@ function updateConnUi() {
   $('btnConnect').textContent = hidOn ? 'Disconnect HID' : 'WebHID';
   $('btnConnect').className = hidOn ? 'danger' : '';
   $('btnBootMode').disabled = !anyOn;
+  $('btnFlashBle').disabled = !bleOn || bleOtaRunning;
 }
 
 async function enterBootloader() {
@@ -1383,6 +1404,178 @@ function speakBrowserTts() {
   const u = new SpeechSynthesisUtterance(text);
   window.speechSynthesis.cancel();
   window.speechSynthesis.speak(u);
+}
+
+// ============================================================================
+// Wireless BLE OTA Flasher (Nordic UART Service -> ESP32 Update partition)
+// ============================================================================
+function calcCrc32(bytes) {
+  let crc = 0xFFFFFFFF;
+  for (let i = 0; i < bytes.length; i++) {
+    crc ^= bytes[i];
+    for (let k = 0; k < 8; k++) {
+      crc = (crc & 1) ? (0xEDB88320 ^ (crc >>> 1)) : (crc >>> 1);
+    }
+  }
+  return (crc ^ 0xFFFFFFFF) >>> 0;
+}
+
+async function bleWriteRaw(buf) {
+  if (!bleRxChar || !bleDev?.gatt?.connected) throw new Error('BLE not connected');
+  // Wait for any normal queued control writes to drain
+  while (bleTxBusy) await new Promise(r => setTimeout(r, 5));
+  try {
+    if (bleRxChar.writeValueWithoutResponse) {
+      await bleRxChar.writeValueWithoutResponse(buf);
+    } else {
+      await bleRxChar.writeValue(buf);
+    }
+  } catch (e) {
+    // Fallback to 20-byte chunks if phone negotiated tiny MTU
+    if (buf.length > 20) {
+      for (let off = 0; off < buf.length; off += 20) {
+        const sub = buf.subarray(off, Math.min(off + 20, buf.length));
+        if (bleRxChar.writeValueWithoutResponse) {
+          await bleRxChar.writeValueWithoutResponse(sub);
+        } else {
+          await bleRxChar.writeValue(sub);
+        }
+      }
+    } else {
+      throw e;
+    }
+  }
+}
+
+function waitBleOtaAck(timeoutMs = 8000) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      bleOtaAckResolver = null;
+      reject(new Error('Timed out waiting for StackChan BLE OTA ACK (is v0.3.2+ flashed?)'));
+    }, timeoutMs);
+    bleOtaAckResolver = (ack) => {
+      clearTimeout(timer);
+      resolve(ack);
+    };
+  });
+}
+
+async function flashViaBleOta() {
+  if (!bleDev?.gatt?.connected || !bleRxChar) {
+    flashLog('Connect BLE first before running BLE OTA.');
+    return;
+  }
+  bleOtaRunning = true;
+  bleTxQueue = [];
+  updateConnUi();
+  $('btnFlashSerial').disabled = true;
+  $('btnFlashUsb').disabled = true;
+  $('flashBar').style.width = '0%';
+  $('flashStatus').textContent = 'BLE OTA...';
+
+  try {
+    const fileInput = $('customBin');
+    let fwBytes;
+    if (fileInput.files && fileInput.files.length > 0) {
+      const f = fileInput.files[0];
+      flashLog(`Loading local OTA app binary: ${f.name} (${f.size} bytes)...\n`);
+      fwBytes = new Uint8Array(await f.arrayBuffer());
+    } else {
+      flashLog('Fetching latest stackchan-webhid-pet-demo-ota.bin...\n');
+      const resp = await fetch('./stackchan-webhid-pet-demo-ota.bin?t=' + Date.now(), { cache: 'no-store' });
+      if (!resp.ok) throw new Error(`Failed to fetch OTA binary (${resp.status})`);
+      fwBytes = new Uint8Array(await resp.arrayBuffer());
+    }
+
+    // Sanity check: ESP32 app image always starts with magic byte 0xE9
+    if (fwBytes.length < 65536 || fwBytes[0] !== 0xE9) {
+      throw new Error('Selected file is not a valid ESP32 app .bin (expected 0xE9 header; use the *-ota.bin / firmware.bin file, not factory.bin).');
+    }
+
+    const total = fwBytes.length;
+    const crc = calcCrc32(fwBytes);
+    flashLog(`Image: ${(total / 1024).toFixed(1)} KB | CRC32: 0x${crc.toString(16).padStart(8, '0')}\nStarting BLE OTA...\n`, true);
+
+    // 1. OTA_BEGIN
+    const beginPkt = new Uint8Array(10);
+    beginPkt[0] = 0x4F; beginPkt[1] = 0x01;
+    const bdv = new DataView(beginPkt.buffer);
+    bdv.setUint32(2, total, true);
+    bdv.setUint32(6, crc, true);
+
+    let ackP = waitBleOtaAck(8000);
+    await bleWriteRaw(beginPkt);
+    const beginAck = await ackP;
+    if (beginAck.respType !== 0x81 || beginAck.status !== 0) {
+      throw new Error(`OTA_BEGIN rejected (status=${beginAck.status})`);
+    }
+
+    // 2. Stream 180-byte chunks with flow-control SYNC ACK every 16 chunks (~2.8 KB)
+    const CHUNK = 180;
+    const WINDOW = 16;
+    let seq = 0;
+    let offset = 0;
+    let inWindow = 0;
+    const t0 = performance.now();
+
+    while (offset < total) {
+      const len = Math.min(CHUNK, total - offset);
+      const pkt = new Uint8Array(6 + len);
+      pkt[0] = 0x4F; pkt[1] = 0x02;
+      pkt[2] = seq & 0xFF; pkt[3] = (seq >> 8) & 0xFF;
+      pkt[4] = len & 0xFF; pkt[5] = (len >> 8) & 0xFF;
+      pkt.set(fwBytes.subarray(offset, offset + len), 6);
+
+      await bleWriteRaw(pkt);
+      offset += len;
+      seq++;
+      inWindow++;
+
+      if (inWindow >= WINDOW || offset >= total) {
+        inWindow = 0;
+        const syncPkt = new Uint8Array(6);
+        syncPkt[0] = 0x4F; syncPkt[1] = 0x03;
+        new DataView(syncPkt.buffer).setUint32(2, offset, true);
+        ackP = waitBleOtaAck(8000);
+        await bleWriteRaw(syncPkt);
+        const syncAck = await ackP;
+        if (syncAck.respType !== 0x82 || syncAck.status !== 0 || syncAck.written !== offset) {
+          throw new Error(`Sync mismatch at ${offset} (device has ${syncAck.written}, status=${syncAck.status})`);
+        }
+        const pct = Math.round((offset / total) * 100);
+        const elapsedSec = Math.max(0.1, (performance.now() - t0) / 1000);
+        const kbps = (offset / 1024 / elapsedSec).toFixed(1);
+        $('flashBar').style.width = pct + '%';
+        $('flashStatus').textContent = `BLE OTA ${pct}% (${kbps} KB/s)`;
+      }
+    }
+
+    // 3. OTA_END (verify CRC32 + commit partition + reboot)
+    flashLog('Verifying CRC32 & committing OTA partition...\n', true);
+    const endPkt = new Uint8Array(6);
+    endPkt[0] = 0x4F; endPkt[1] = 0x04;
+    new DataView(endPkt.buffer).setUint32(2, crc, true);
+    ackP = waitBleOtaAck(10000);
+    await bleWriteRaw(endPkt);
+    const endAck = await ackP;
+    if (endAck.respType !== 0x83 || endAck.status !== 0) {
+      throw new Error(`OTA_END failed (status=${endAck.status})`);
+    }
+
+    const totalSec = ((performance.now() - t0) / 1000).toFixed(1);
+    $('flashBar').style.width = '100%';
+    $('flashStatus').textContent = 'BLE OTA Done!';
+    flashLog(`BLE OTA succeeded in ${totalSec}s! StackChan is rebooting into the new firmware—tap Connect BLE in ~3s.\n`, true);
+  } catch (e) {
+    $('flashStatus').textContent = 'OTA Error';
+    flashLog('\nBLE OTA Error: ' + (e?.message || e) + '\n', true);
+    try { await bleWriteRaw(new Uint8Array([0x4F, 0x05])); } catch (_) {}
+  } finally {
+    bleOtaRunning = false;
+    $('btnFlashSerial').disabled = false;
+    $('btnFlashUsb').disabled = false;
+    updateConnUi();
+  }
 }
 
 // ============================================================================
