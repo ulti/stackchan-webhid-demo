@@ -96,9 +96,6 @@ public:
         // Draw mouth by expression
         drawMouth(mouthX, mouthY, s, fg, bg);
 
-        // Subtle status bar at top
-        drawTopHud(s);
-
         // Speech bubble at bottom if text is set
         if (s.speech[0] != '\0') {
             drawSpeechBubble(s.speech);
@@ -263,38 +260,6 @@ private:
                 _canvas.fillRoundRect(x - 26, y - 3, 52, 6, 3, fg);
                 break;
         }
-    }
-
-    void drawTopHud(const State& s) {
-        // Left: USB HID status pill (B=begin, M=mounted, D=HID descriptor fetched)
-        uint16_t hidCol = s.hidConnected
-                              ? _canvas.color565(60, 230, 140)
-                              : _canvas.color565(130, 145, 170);
-        _canvas.fillCircle(12, 14, 5, hidCol);
-        _canvas.setTextSize(1);
-        _canvas.setTextColor(hidCol);
-        _canvas.setCursor(21, 10);
-        _canvas.printf("%s B%d M%d D%d",
-                       s.hidConnected ? "HID" : "USB",
-                       s.usbBeginOk ? 1 : 0,
-                       s.hidConnected ? 1 : 0,
-                       s.hidDescReq ? 1 : 0);
-
-        // Center: PET badge
-        if (s.petMode) {
-            _canvas.setTextColor(_canvas.color565(255, 150, 200));
-            _canvas.setCursor(140, 10);
-            _canvas.print("PET");
-        }
-
-        // Right: Affection heart + score
-        uint16_t heartCol = _canvas.color565(255, 95, 145);
-        _canvas.fillCircle(276, 12, 3, heartCol);
-        _canvas.fillCircle(281, 12, 3, heartCol);
-        _canvas.fillTriangle(273, 13, 284, 13, 278, 19, heartCol);
-        _canvas.setTextColor(TFT_LIGHTGREY);
-        _canvas.setCursor(288, 10);
-        _canvas.printf("%3u", s.affection);
     }
 
     void drawSpeechBubble(const char* text) {
