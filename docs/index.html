@@ -402,7 +402,7 @@
 <div id="remoteShell">
 
 <header>
-  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.7rem;font-weight:700;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 6px">v0.8.0</span></h1>
+  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.7rem;font-weight:700;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 6px">v0.8.1</span></h1>
   <div class="row" style="flex-wrap:nowrap">
     <button id="btnConnectBle" class="primary">Connect BLE</button>
     <button id="btnOpenTools" onclick="toggleToolsDrawer(true)">⚙ Tools</button>
@@ -596,7 +596,7 @@
 
       <!-- Firmware Flasher -->
       <div class="card" id="flashCard">
-        <h2><span>Firmware Flasher (v0.8.0 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
+        <h2><span>Firmware Flasher (v0.8.1 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
         <div class="row" style="margin-bottom:8px">
           <button id="btnFlashBle" class="primary" onclick="flashViaBleOta()" disabled>⚡ Flash via BLE OTA</button>
           <button id="btnBootMode" onclick="enterBootloader()" disabled>Reboot to Download</button>
@@ -3631,8 +3631,13 @@ async function renderLiveBrowserTrack(score, engine, bpm, transpose, satbMode, o
       for (const ev of score.events) {
         const t0 = ev.b * beatSec;
         const dur = ev.d * beatSec;
-        const hz = midiToHz(ev.satb[vs.idx] + transpose);
-        osc.frequency.setTargetAtTime(hz, t0, 0.014);
+        // True continuous melisma: glide pitch smoothly across all sub-notes while holding ONE continuous syllable!
+        const segs = (ev.notes && ev.notes.length) ? ev.notes : [{ t: 0, d: ev.d, satb: ev.satb }];
+        for (let si = 0; si < segs.length; si++) {
+          const seg = segs[si];
+          const hz = midiToHz(seg.satb[vs.idx] + transpose);
+          osc.frequency.setTargetAtTime(hz, t0 + seg.t * beatSec, si > 0 ? 0.018 : 0.014);
+        }
 
         for (const ph of ev.ph) {
           const pt = t0 + ph.t * dur;
@@ -3648,7 +3653,7 @@ async function renderLiveBrowserTrack(score, engine, bpm, transpose, satbMode, o
           }
           void pd;
         }
-        // Subtle articulation dip at note end
+        // Subtle articulation dip only at the END of the full syllable (not mid-melisma!)
         const tEnd = Math.max(t0 + 0.03, t0 + dur - 0.025);
         vAmp.gain.setTargetAtTime(0.05, tEnd, 0.012);
         if (nAmp) nAmp.gain.setTargetAtTime(0.0001, tEnd, 0.01);
@@ -3699,13 +3704,16 @@ async function renderLiveBrowserTrack(score, engine, bpm, transpose, satbMode, o
       }
 
       for (const ev of score.events) {
-        const t0 = ev.b * beatSec;
-        const hz = midiToHz(ev.satb[vi] + transpose);
-        osc.frequency.setValueAtTime(hz, t0);
-        g.gain.setTargetAtTime(partGains[vi], t0, 0.018);
-        if (subOsc && subG) {
-          subOsc.frequency.setValueAtTime(hz * 0.5, t0);
-          subG.gain.setTargetAtTime(0.22, t0, 0.025);
+        const segs = (ev.notes && ev.notes.length) ? ev.notes : [{ t: 0, d: ev.d, satb: ev.satb }];
+        for (const seg of segs) {
+          const t0 = (ev.b + seg.t) * beatSec;
+          const hz = midiToHz(seg.satb[vi] + transpose);
+          osc.frequency.setValueAtTime(hz, t0);
+          g.gain.setTargetAtTime(partGains[vi], t0, 0.018);
+          if (subOsc && subG) {
+            subOsc.frequency.setValueAtTime(hz * 0.5, t0);
+            subG.gain.setTargetAtTime(0.22, t0, 0.025);
+          }
         }
       }
       const tFin = score.totalBeats * beatSec;
@@ -3878,20 +3886,28 @@ function singAnimLoop() {
   let mouthRound = 45;
   let expr = 1; // EXPR_HAPPY
   if (activeEv) {
-    const frac = (curBeat - activeEv.b) / Math.max(0.05, activeEv.d);
+    const relBeat = curBeat - activeEv.b;
+    const frac = relBeat / Math.max(0.05, activeEv.d);
     let actPh = activeEv.ph[0];
     for (const ph of activeEv.ph) {
       if (frac >= ph.t) actPh = ph;
+    }
+    // Find current sub-note chord inside melisma
+    let curSatb = activeEv.satb;
+    if (activeEv.notes && activeEv.notes.length) {
+      for (const seg of activeEv.notes) {
+        if (relBeat >= seg.t) curSatb = seg.satb;
+      }
     }
     // Gentle syllable attack/release envelope for natural lip motion
     const env = Math.min(1, frac * 8) * Math.min(1, (1 - frac) * 6 + 0.25);
     mouthOpen = Math.round(Math.max(0, Math.min(100, actPh.mo * 100 * (0.45 + 0.55 * env))));
     mouthRound = Math.round(Math.max(1, Math.min(100, actPh.mr * 100)));
-    const sNote = activeEv.satb[0] + singCurTranspose;
+    const sNote = curSatb[0] + singCurTranspose;
     if (sNote >= 72) expr = 7; // EXPR_LOVE on soaring high notes!
     else expr = 1; // EXPR_HAPPY
 
-    const satbStr = activeEv.satb.map(n => midiName(n + singCurTranspose)).join(' · ');
+    const satbStr = curSatb.map(n => midiName(n + singCurTranspose)).join(' · ');
     $('singLineText').textContent = activeEv.line + (activeEv.lyr ? `  [${activeEv.lyr}]` : '');
     $('singSubInfo').textContent = `SATB: ${satbStr} · Ph: ${actPh.p} · Open ${mouthOpen}%`;
 
