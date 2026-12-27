@@ -27,6 +27,7 @@ uint32_t tud_vendor_n_read(uint8_t idx, void* buffer, uint32_t bufsize);
 #include "xmas_tree_renderer.h"
 #include "security_cam.h"
 #include "video_call.h"
+#include "party_horn.h"
 
 using namespace sc_hid;
 
@@ -127,6 +128,8 @@ static LufsMeter sLufs;
 static XmasTreeRenderer sXmas;
 static SecurityCamController sSecCam;
 static VideoCallController sVideoCall;
+static PartyHornSynth sPartyHorn;
+static volatile bool sPartyHornPending = false;
 static uint8_t sScreenMode = 3; // 0=Face, 1=60Hz Viz, 2=Combo, 3=Christmas Tree, 4=Security Cam, 5=Video Call
 static float sMeasuredFps = 60.0f;
 static float sAxF = 0.0f, sAyF = 0.0f, sAzF = 1.0f;
@@ -593,6 +596,25 @@ static void playSoundPreset(uint8_t preset, uint16_t customFreq = 0, uint16_t cu
 }
 
 static void updateAudio(uint32_t now) {
+    if (sPartyHornPending) {
+        if (!sSpkActive) {
+            if (sSpkHoldUntilMs != 0 && static_cast<int32_t>(sSpkHoldUntilMs - now) > 0) return;
+            sPartyHornPending = false;
+            return;
+        }
+        if (sI2sMutex && xSemaphoreTake(sI2sMutex, 0) == pdTRUE) {
+            if (sSpkActive) {
+                const int16_t* buf = sPartyHorn.samples();
+                if (buf) {
+                    M5.Speaker.playRaw(buf, sPartyHorn.length(), PartyHornSynth::kSampleRate, false, 1, 1, true);
+                }
+                sPartyHornPending = false;
+            }
+            xSemaphoreGive(sI2sMutex);
+        }
+        return;
+    }
+
     if (sNoteIdx < sNoteCount && now >= sNextNoteMs) {
         if (!sSpkActive) {
             // Wait briefly if speaker is being activated, otherwise drop when in Mic mode
@@ -663,6 +685,68 @@ static void updateAnimation(uint32_t now) {
     }
 }
 
+// Manual pose-press detection (reads SCSCL absolute encoder while torque is auto-released at rest!)
+static void setSpeech(const char* text, uint32_t durationMs = 3500);
+static void setTemporaryMood(Expression expr, uint32_t durationMs);
+
+static int16_t  sPoseBasePitch = 220;
+static bool     sPoseBaseInit = false;
+static uint32_t sPoseMoveQuietUntilMs = 0;
+static uint32_t sPartyHornCooldownUntilMs = 0;
+
+static void triggerPartyHorn(uint32_t now, bool bounceHead) {
+    if (sScreenMode == 4 || sScreenMode == 5) return; // Keep Security Cam / Video Call quiet
+    sPartyHornCooldownUntilMs = now + 2200;
+    sSpkHoldUntilMs = now + 1000;
+    sPartyHornPending = true;
+    setTemporaryMood(EXPR_SURPRISED, 1500);
+    setSpeech("TOOT!! Happy NYE!", 2200);
+    sLedR = 255; sLedG = 200; sLedB = 45; sLedEffect = LED_RAINBOW;
+    if (bounceHead) {
+        int16_t curYaw = constrain(static_cast<int16_t>(M5StackChan.Motion.getCurrentXAngle()), -1280, 1280);
+        int16_t targetPitch = constrain(static_cast<int16_t>(sPoseBasePitch + 120), 220, 560);
+        M5StackChan.Motion.setAutoAngleSyncEnabled(true);
+        M5StackChan.Motion.move(curYaw, targetPitch, 780);
+        M5StackChan.Motion.setAutoAngleSyncEnabled(false);
+        sPoseMoveQuietUntilMs = now + 900;
+        sPoseBasePitch = targetPitch;
+    }
+}
+
+static void updateManualPosePress(uint32_t now) {
+    // Only sense manual head press-down when resting in Face/Viz/Combo/Xmas modes (never during Cam/Call/Sing/Joystick)
+    if (sScreenMode == 4 || sScreenMode == 5 || sBleSingMode || sJoyActive || sAnimIdx < sAnimCount) {
+        sPoseMoveQuietUntilMs = now + 600;
+        return;
+    }
+    static uint32_t lastPollMs = 0;
+    if (now - lastPollMs < 125) return; // Gentle 8 Hz UART encoder poll
+    lastPollMs = now;
+
+    if (M5StackChan.Motion.isMoving()) {
+        sPoseMoveQuietUntilMs = now + 450;
+        return;
+    }
+
+    int16_t pitchNow = static_cast<int16_t>(M5StackChan.Motion.getCurrentYAngle());
+    if (!sPoseBaseInit || now < sPoseMoveQuietUntilMs) {
+        sPoseBasePitch = pitchNow;
+        sPoseBaseInit = true;
+        return;
+    }
+
+    // Detect gentle manual downward press (>= 10 deg drop from resting baseline!)
+    if ((sPoseBasePitch - pitchNow) >= 100 && now >= sPartyHornCooldownUntilMs) {
+        triggerPartyHorn(now, true);
+        return;
+    }
+
+    // Track slow manual repositioning upwards or small adjustments cleanly
+    if (abs(pitchNow - sPoseBasePitch) < 60 || pitchNow > sPoseBasePitch) {
+        sPoseBasePitch = static_cast<int16_t>(sPoseBasePitch * 0.85f + pitchNow * 0.15f);
+    }
+}
+
 static void updateJoystick(uint32_t now) {
     if (!sJoyActive) return;
 
@@ -672,31 +756,28 @@ static void updateJoystick(uint32_t now) {
         sJoyVx = 0;
         sJoyVy = 0;
         M5StackChan.Motion.move(static_cast<int16_t>(lroundf(sJoyYaw)),
-                                static_cast<int16_t>(lroundf(sJoyPitch)), 480);
+                                static_cast<int16_t>(lroundf(sJoyPitch)), 960);
+        sPoseMoveQuietUntilMs = now + 600;
         return;
     }
 
-    if (now - sJoyLastTickMs < 25) return;
+    if (now - sJoyLastTickMs < 20) return;
     float dt = static_cast<float>(now - sJoyLastTickMs) * 0.001f;
-    if (dt > 0.08f) dt = 0.08f;
+    if (dt > 0.06f) dt = 0.06f;
     sJoyLastTickMs = now;
 
-    // Smooth response curve: fine precision near center, brisk pan at full deflection
-    auto curve = [](int8_t v) -> float {
-        float x = static_cast<float>(v) * 0.01f;
-        float ax = fabsf(x);
-        float y = ax * (0.25f + 0.75f * ax);
-        return (x < 0.0f) ? -y : y;
-    };
-
-    float yawRate   = curve(sJoyVx) * 650.0f; // up to 65 deg/s (0.1 deg units)
-    float pitchRate = curve(sJoyVy) * 420.0f; // up to 42 deg/s (0.1 deg units)
+    // Consistent, lag-free linear velocity:
+    //   Horizontal: ~68 deg/s -> ~3.0s full left-to-right sweep
+    //   Vertical:   ~56 deg/s -> ~1.5s full bottom-to-top sweep
+    // Uses high spring stiffness (speed=960) so the servo tracks instantly without rubber-band lag!
+    float yawRate   = (static_cast<float>(sJoyVx) * 0.01f) * 680.0f;
+    float pitchRate = (static_cast<float>(sJoyVy) * 0.01f) * 560.0f;
 
     sJoyYaw   = constrain(sJoyYaw + yawRate * dt, -1280.0f, 1280.0f);
     sJoyPitch = constrain(sJoyPitch + pitchRate * dt, 50.0f, 850.0f);
 
     M5StackChan.Motion.move(static_cast<int16_t>(lroundf(sJoyYaw)),
-                            static_cast<int16_t>(lroundf(sJoyPitch)), 520);
+                            static_cast<int16_t>(lroundf(sJoyPitch)), 960);
 }
 
 static void hsvToRgb(uint8_t h, uint8_t s, uint8_t v, uint8_t& r, uint8_t& g, uint8_t& b) {
@@ -760,7 +841,7 @@ static void updateLeds(uint32_t now) {
     }
 }
 
-static void setSpeech(const char* text, uint32_t durationMs = 3500) {
+static void setSpeech(const char* text, uint32_t durationMs) {
     strncpy(sFace.speech, text, sizeof(sFace.speech) - 1);
     sFace.speech[sizeof(sFace.speech) - 1] = '\0';
     sSpeechClearMs = (text[0] != '\0' && durationMs > 0) ? (millis() + durationMs) : 0;
@@ -787,6 +868,7 @@ static void handleHidPacket(const OutPacket& pkt) {
             uint16_t spd  = constrain(read_u16(d + 5), 50, 1000);
             sAnimCount = 0;
             sJoyActive = false; sJoyVx = 0; sJoyVy = 0;
+            sPoseMoveQuietUntilMs = now + 700;
             M5StackChan.Motion.move(yaw, pitch, spd);
             break;
         }
@@ -794,6 +876,7 @@ static void handleHidPacket(const OutPacket& pkt) {
             int16_t vel = constrain(read_i16(d + 1), -1000, 1000);
             sAnimCount = 0;
             sJoyActive = false; sJoyVx = 0; sJoyVy = 0;
+            sPoseMoveQuietUntilMs = now + 700;
             if (vel == 0) {
                 M5StackChan.Motion.stop();
             } else {
@@ -805,7 +888,8 @@ static void handleHidPacket(const OutPacket& pkt) {
             uint16_t spd = constrain(read_u16(d + 1), 50, 1000);
             sAnimCount = 0;
             sJoyActive = false; sJoyVx = 0; sJoyVy = 0;
-            M5StackChan.Motion.goHome(spd);
+            sPoseMoveQuietUntilMs = now + 900;
+            M5StackChan.Motion.move(0, 220, spd);
             break;
         }
         case CMD_SET_EXPRESSION: {
@@ -1057,13 +1141,19 @@ static void handleHidPacket(const OutPacket& pkt) {
                     sJoyActive = false;
                     sJoyVx = 0;
                     sJoyVy = 0;
+                    sPoseMoveQuietUntilMs = now + 600;
                     M5StackChan.Motion.move(static_cast<int16_t>(lroundf(sJoyYaw)),
-                                            static_cast<int16_t>(lroundf(sJoyPitch)), 480);
+                                            static_cast<int16_t>(lroundf(sJoyPitch)), 960);
                 }
             } else {
                 if (!sJoyActive) {
                     sJoyYaw   = constrain(static_cast<float>(M5StackChan.Motion.getCurrentXAngle()), -1280.0f, 1280.0f);
                     sJoyPitch = constrain(static_cast<float>(M5StackChan.Motion.getCurrentYAngle()), 50.0f, 850.0f);
+                    // Sync spring start to actual physical angle once so manual posing never causes a snap!
+                    M5StackChan.Motion.setAutoAngleSyncEnabled(true);
+                    M5StackChan.Motion.move(static_cast<int16_t>(lroundf(sJoyYaw)),
+                                            static_cast<int16_t>(lroundf(sJoyPitch)), 960);
+                    M5StackChan.Motion.setAutoAngleSyncEnabled(false);
                     sJoyLastTickMs = now;
                 }
                 sJoyVx = vx;
@@ -1071,6 +1161,10 @@ static void handleHidPacket(const OutPacket& pkt) {
                 sJoyLastCmdMs = now;
                 sJoyActive = true;
             }
+            break;
+        }
+        case CMD_PARTY_HORN: {
+            triggerPartyHorn(now, false);
             break;
         }
         case CMD_ENTER_BOOT: {
@@ -1270,6 +1364,16 @@ static void updatePetBehaviors(uint32_t now) {
 static void sendHidTelemetry(uint32_t now) {
     static uint32_t lastTxMs = 0;
     if (now - lastTxMs < 66) return; // ~15 Hz
+
+    const bool hidActive    = (bool)USB && sWebHid.ready();
+    const bool vendorActive = sVendorPeerActive && sVendor.mounted();
+    static uint32_t lastBleTxMs = 0;
+    const bool bleCamBusy   = (sScreenMode == 4 && sSecCam.isCamRunning()) || (sScreenMode == 5) || sBleSingMode;
+    const bool bleDue       = !sBleOta.active() && !sBleAudioStream && !bleCamBusy &&
+                              sBleSerial.isConnected() && (now - lastBleTxMs >= 100);
+
+    // Skip expensive blocking UART servo reads when no telemetry transport is active/due!
+    if (!hidActive && !vendorActive && !bleDue) return;
     lastTxMs = now;
 
     // Sample slower sensors every ~500 ms (skip I2C reads while GC0308 camera owns I2C)
@@ -1315,10 +1419,12 @@ static void sendHidTelemetry(uint32_t now) {
     p[28] = sLedEffect;
     write_u16(p + 29, static_cast<uint16_t>(now / 1000));
 
-    sWebHid.sendTelemetry(p);
+    if (hidActive) {
+        sWebHid.sendTelemetry(p);
+    }
 
     // Also stream over WebUSB Vendor (cls=0xFF) once a WebUSB host has connected
-    if (sVendorPeerActive && sVendor.mounted()) {
+    if (vendorActive) {
         uint8_t frame[1 + kPayloadSize];
         frame[0] = kVendorMagic;
         memcpy(frame + 1, p, kPayloadSize);
@@ -1327,10 +1433,8 @@ static void sendHidTelemetry(uint32_t now) {
         }
     }
 
-    // Also stream over BLE NUS serial at ~10 Hz when a BLE client is connected (paused during BLE OTA / BLE mic audio / live BLE camera / Video Call / Sing-Along)
-    static uint32_t lastBleTxMs = 0;
-    bool bleCamBusy = (sScreenMode == 4 && sSecCam.isCamRunning()) || (sScreenMode == 5) || sBleSingMode;
-    if (!sBleOta.active() && !sBleAudioStream && !bleCamBusy && sBleSerial.isConnected() && (now - lastBleTxMs >= 100)) {
+    // Also stream over BLE NUS serial at ~10 Hz when due
+    if (bleDue) {
         lastBleTxMs = now;
         uint8_t frame[1 + kPayloadSize];
         frame[0] = kVendorMagic;
@@ -1602,7 +1706,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("Happy NYE! v0.7.0", 3000);
+    setSpeech("StackChan v0.8.0", 3000);
 }
 
 void loop() {
@@ -1689,6 +1793,7 @@ void loop() {
     updateAudio(now);
     updateAnimation(now);
     updateJoystick(now);
+    updateManualPosePress(now);
     updateLeds(now);
 
     // Frame-paced rendering: 60 Hz (16667 us) in Viz/Xmas Modes, ~30 Hz in Face/Combo Mode

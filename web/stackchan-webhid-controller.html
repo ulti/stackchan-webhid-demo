@@ -16,41 +16,53 @@
     --muted: #8a9bb8;
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  body {
+  html, body {
+    height: 100dvh;
+    width: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
     margin: 0;
-    padding: 12px;
+    padding: 0;
     font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
     background: var(--bg);
     color: var(--text);
-    max-width: 640px;
+  }
+  #remoteShell {
+    height: 100dvh;
+    max-width: 560px;
     margin-inline: auto;
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px)) 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    overflow: hidden;
   }
   header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
-    margin-bottom: 12px;
+    gap: 6px;
+    flex-shrink: 0;
   }
-  h1 { font-size: 1.15rem; margin: 0; display: flex; align-items: center; gap: 8px; }
+  h1 { font-size: 1.02rem; margin: 0; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
   .dot {
     width: 10px; height: 10px; border-radius: 50%;
-    background: #556278; display: inline-block;
+    background: #556278; display: inline-block; flex-shrink: 0;
   }
   .dot.ok { background: var(--green); box-shadow: 0 0 10px var(--green); }
   .card {
     background: var(--card);
     border: 1px solid var(--card-border);
-    border-radius: 14px;
-    padding: 12px;
-    margin-bottom: 12px;
+    border-radius: 13px;
+    padding: 10px;
+    margin-bottom: 10px;
   }
   .card h2 {
-    font-size: 0.8rem;
+    font-size: 0.75rem;
     text-transform: uppercase;
     letter-spacing: 0.08em;
     color: var(--muted);
-    margin: 0 0 10px 0;
+    margin: 0 0 8px 0;
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -60,60 +72,119 @@
     color: var(--text);
     border: 1px solid #2e3f5e;
     border-radius: 10px;
-    padding: 9px 12px;
-    font-size: 0.9rem;
+    padding: 7px 10px;
+    font-size: 0.82rem;
     font-weight: 600;
     cursor: pointer;
     transition: transform 0.06s, background 0.15s;
+    white-space: nowrap;
   }
   button:active { transform: scale(0.96); }
+  button:disabled { opacity: 0.45; cursor: default; }
   button.primary { background: #1c5df2; border-color: #3b7bff; }
   button.danger { background: #6b1d2f; border-color: #a12b45; }
   button.active { background: #1e4d6b; border-color: var(--accent); color: #fff; }
-  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
   .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
   .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
-  .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
 
-  #pad {
-    width: 100%;
-    height: 190px;
-    background: radial-gradient(circle at center, #1b2842 0%, #0e1422 100%);
-    border: 1px solid #2d4066;
-    border-radius: 12px;
-    position: relative;
-    touch-action: none;
+  /* TV-Remote Mode Bar */
+  #modeTabs {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 5px;
+    flex-shrink: 0;
+  }
+  #modeTabs button {
+    padding: 7px 2px;
+    font-size: 0.74rem;
+    text-align: center;
+    border-radius: 10px;
     overflow: hidden;
-    margin-bottom: 10px;
+    text-overflow: ellipsis;
   }
-  #pad::before, #pad::after {
-    content: "";
-    position: absolute;
-    background: rgba(255,255,255,0.07);
-    pointer-events: none;
+
+  /* Quick shared strip right below stage */
+  #quickStrip {
+    display: grid;
+    grid-template-columns: 1.35fr 0.9fr 0.9fr 0.9fr;
+    gap: 6px;
+    flex-shrink: 0;
   }
-  #pad::before { left: 50%; top: 0; width: 1px; height: 100%; }
-  #pad::after  { top: 50%; left: 0; height: 1px; width: 100%; }
+  #quickStrip button { padding: 7px 4px; font-size: 0.78rem; }
+
+  /* Context Deck at bottom (scales compactly, zero outer scroll) */
+  #contextDeck {
+    flex-shrink: 0;
+    background: var(--card);
+    border: 1px solid var(--card-border);
+    border-radius: 13px;
+    padding: 8px 10px;
+  }
+  .deck-pane { display: none; }
+  .deck-pane.active { display: block; }
+
+  /* Slide-up Tools & Flasher Drawer (only this internal area scrolls) */
+  #toolsBackdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(4, 7, 14, 0.76);
+    backdrop-filter: blur(4px);
+    display: none;
+    z-index: 40;
+    align-items: flex-end;
+    justify-content: center;
+  }
+  #toolsBackdrop.open { display: flex; }
+  #toolsSheet {
+    width: 100%;
+    max-width: 560px;
+    max-height: 86dvh;
+    background: var(--bg);
+    border-top: 1px solid #304569;
+    border-radius: 18px 18px 0 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  #toolsHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 14px;
+    border-bottom: 1px solid #1e2c44;
+    flex-shrink: 0;
+  }
+  #toolsBody {
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: 10px 12px 24px 12px;
+  }
+
   #puck {
-    width: 38px; height: 38px;
+    width: 34px; height: 34px;
     border-radius: 50%;
-    background: rgba(76, 201, 240, 0.35);
+    background: rgba(76, 201, 240, 0.30);
     border: 2px solid var(--accent);
     position: absolute;
     left: 50%; top: 50%;
     transform: translate(-50%, -50%);
     pointer-events: none;
-    box-shadow: 0 0 16px rgba(76,201,240,0.45);
+    box-shadow: 0 0 14px rgba(76,201,240,0.45);
+    display: none;
+    z-index: 4;
   }
   #actualPuck {
-    width: 14px; height: 14px;
+    width: 12px; height: 12px;
     border-radius: 50%;
     background: var(--pink);
     position: absolute;
     left: 50%; top: 50%;
     transform: translate(-50%, -50%);
     pointer-events: none;
-    opacity: 0.85;
+    opacity: 0.78;
+    z-index: 3;
   }
 
   .stat-grid {
@@ -173,24 +244,47 @@
   }
   #camStage {
     position: relative;
+    flex: 1 1 auto;
+    min-height: 150px;
     width: 100%;
-    aspect-ratio: 4 / 3;
-    background: #060911;
-    border: 1px solid #243350;
-    border-radius: 12px;
+    background: radial-gradient(circle at center, #152138 0%, #070b14 100%);
+    border: 1px solid #283c60;
+    border-radius: 14px;
     overflow: hidden;
     display: flex;
     align-items: center;
     justify-content: center;
-    margin-bottom: 10px;
     touch-action: none;
     user-select: none;
     -webkit-user-select: none;
     cursor: grab;
   }
+  #camStage::before, #camStage::after {
+    content: "";
+    position: absolute;
+    background: rgba(255, 255, 255, 0.06);
+    pointer-events: none;
+    z-index: 1;
+  }
+  #camStage::before { left: 50%; top: 0; width: 1px; height: 100%; }
+  #camStage::after  { top: 50%; left: 0; height: 1px; width: 100%; }
   #camStage.joy-active {
     cursor: grabbing;
     border-color: var(--accent);
+  }
+  #singStageBanner {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    background: rgba(9, 14, 26, 0.86);
+    border: 1px solid rgba(255, 209, 102, 0.42);
+    border-radius: 10px;
+    padding: 7px 10px;
+    text-align: center;
+    pointer-events: none;
+    display: none;
+    z-index: 4;
   }
   #camImg {
     width: 100%;
@@ -305,310 +399,344 @@
 </style>
 </head>
 <body>
+<div id="remoteShell">
 
 <header>
-  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.7.0</span></h1>
-  <div class="row">
+  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.7rem;font-weight:700;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 6px">v0.8.0</span></h1>
+  <div class="row" style="flex-wrap:nowrap">
     <button id="btnConnectBle" class="primary">Connect BLE</button>
-    <button id="btnConnectUsb">WebUSB</button>
-    <button id="btnConnect">WebHID</button>
+    <button id="btnOpenTools" onclick="toggleToolsDrawer(true)">⚙ Tools</button>
   </div>
 </header>
 
-<div id="warnBox" class="warn"></div>
+<div id="warnBox" class="warn" style="margin-bottom:0;padding:6px 10px;font-size:0.76rem"></div>
 
-<!-- Head Control -->
-<div class="card">
-  <h2>
-    <span>Head Control (Pan / Tilt)</span>
-    <span id="angleReadout">Yaw 0.0° · Pitch 22.0°</span>
-  </h2>
-  <div id="pad">
-    <div id="actualPuck" title="Actual servo feedback"></div>
-    <div id="puck" title="Target"></div>
+<!-- TV-Remote 1-Row Mode Selector -->
+<div id="modeTabs">
+  <button data-tab="xmas" class="active" onclick="selectRemoteTab('xmas')">🎄 Xmas</button>
+  <button data-tab="nye"  onclick="selectRemoteTab('nye')">🎆 NYE</button>
+  <button data-tab="cam"  onclick="selectRemoteTab('cam')">📷 Cam</button>
+  <button data-tab="call" onclick="selectRemoteTab('call')">📞 Call</button>
+  <button data-tab="face" onclick="selectRemoteTab('face')">🙂 Face</button>
+  <button data-tab="viz"  onclick="selectRemoteTab('viz')">📊 Viz</button>
+</div>
+
+<!-- Unified Hero Touchpad & Live Video Stage (Zero-Scroll!) -->
+<div id="camStage">
+  <img id="camImg" alt="StackChan Camera Stream" />
+  <video id="phoneSelfPip" autoplay playsinline muted></video>
+  <div id="actualPuck" title="Actual servo feedback"></div>
+  <div id="puck" title="Direct target"></div>
+  <div id="camPlaceholder">Connect BLE &amp; drag anywhere to aim StackChan.<br><span style="font-size:0.75rem" id="stageHintSub">Mode: Relative Virtual Joystick · Press head down for Party Horn!</span></div>
+  <div id="camJoyOverlay"><div id="camJoyKnob"></div></div>
+  <div id="camOverlay">
+    <span class="cam-pill"><span class="rec-dot" id="camRecDot"></span><span id="camLiveLabel">XMAS</span></span>
+    <span class="cam-pill" id="angleReadout">0° · 22°</span>
+    <span class="cam-pill" id="camMetaPill">Standby</span>
   </div>
-  <div class="row">
-    <button onclick="goHome()">Home</button>
-    <button onclick="sendAnim(1)">Nod</button>
-    <button onclick="sendAnim(2)">Shake No</button>
-    <button onclick="sendAnim(3)">Wiggle</button>
-    <button onclick="sendAnim(4)">Pet Bob</button>
-    <button id="btnTorque" class="active" onclick="toggleTorque()">Torque: ON</button>
-    <button id="btnPet" class="active" onclick="togglePet()">Pet Mode: ON</button>
+  <div id="singStageBanner">
+    <div id="singLineText" style="font-size:0.96rem;font-weight:700;color:#ffe699">Should auld acquaintance be forgot...</div>
+    <div id="singSubInfo" style="font-size:0.7rem;color:var(--muted);margin-top:2px;font-family:ui-monospace,Consolas,monospace">SATB Organ Chorale · F Major · 84 BPM</div>
+    <div class="bar-wrap" style="height:5px;margin-top:5px"><div class="bar" id="singProgressBar" style="width:0%;background:linear-gradient(90deg,#ffd166,#ff8fab,#4cc9f0)"></div></div>
   </div>
 </div>
 
-<!-- New Year's Sing-Along: Auld Lang Syne (4-Part SATB Choir) -->
-<div class="card" style="border-color:#4b4024;background:linear-gradient(180deg,#1a1f2e 0%,#151b2b 100%)">
-  <h2>
-    <span>🎆 Auld Lang Syne — 4-Part SATB Choir</span>
-    <span id="singStatus" style="color:#ffd166">Ready</span>
-  </h2>
-  <div id="singLyricBox" style="background:#0a0f1c;border:1px solid #2f3b58;border-radius:10px;padding:10px 12px;margin-bottom:8px;text-align:center">
-    <div id="singLineText" style="font-size:1.05rem;font-weight:700;color:#ffe699;min-height:1.4em">Should auld acquaintance be forgot...</div>
-    <div id="singSubInfo" style="font-size:0.75rem;color:var(--muted);margin-top:3px;font-family:ui-monospace,Consolas,monospace">SATB Organ Chorale · Key of F Major · 84 BPM</div>
-    <div class="bar-wrap" style="height:6px;margin-top:8px"><div class="bar" id="singProgressBar" style="width:0%;background:linear-gradient(90deg,#ffd166,#ff8fab,#4cc9f0)"></div></div>
-  </div>
-  <div class="row" style="margin-bottom:8px">
-    <button id="btnSingPlay" class="primary" onclick="toggleSingAlong()" style="background:linear-gradient(135deg,#ffd166,#ff9f1c);color:#090d16;font-weight:700">🎶 Sing Auld Lang Syne!</button>
-    <select id="singEngineSelect" onchange="onSingEngineChanged()" style="flex:1;min-width:190px;background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:7px 8px;font-size:0.84rem">
-      <option value="organ_choir" selected>⛪ Cathedral Organ + 4-Part Human Choir (Desktop)</option>
-      <option value="human_choir">🗣 4-Part Human-Vocoder SATB Choir (Desktop)</option>
-      <option value="klatt_live">🤖 Live Klatt Formant Robot Choir (Browser Synth)</option>
-      <option value="organ_live">🎹 Live Pipe Organ SATB Chorale (Browser Synth)</option>
-    </select>
-  </div>
-  <div class="row" style="margin-bottom:8px;font-size:0.8rem">
-    <label style="display:inline-flex;align-items:center;gap:5px;color:var(--text)">
-      <input type="checkbox" id="chkSingBleSpk" checked /> 🤖 Stream to StackChan (BLE 16kHz)
-    </label>
-    <label style="display:inline-flex;align-items:center;gap:5px;color:var(--text)">
-      <input type="checkbox" id="chkSingPhoneSpk" /> 📱 Also play on Phone/USB
-    </label>
-    <label style="display:inline-flex;align-items:center;gap:5px;color:var(--text)">
-      <input type="checkbox" id="chkSingSway" checked /> 🕺 Head Sway
-    </label>
-    <label style="display:inline-flex;align-items:center;gap:5px;color:var(--text)">
-      <input type="checkbox" id="chkSingLeds" checked /> ✨ NYE Sparkle &amp; LEDs
-    </label>
-  </div>
-  <div style="margin-bottom:8px">
-    <label style="font-size:0.76rem;color:var(--muted)">StackChan Singing Volume: <span id="singVolVal">85%</span></label>
-    <input type="range" id="singVolSlider" min="10" max="100" value="85" oninput="onSingVolInput(this.value)" />
-  </div>
-  <div id="singLiveControls" style="display:none;padding:8px 10px;border-radius:10px;background:#0e1626;border:1px solid #263858">
-    <div style="font-size:0.76rem;color:var(--accent);margin-bottom:6px;font-weight:600">🎛 Live Browser Synth Controls (Klatt Formant / Pipe Organ)</div>
-    <div class="row" style="margin-bottom:6px;align-items:center">
-      <label style="font-size:0.76rem;color:var(--muted);min-width:92px">Tempo: <span id="singBpmVal">84</span> BPM</label>
-      <input type="range" id="singBpmSlider" min="64" max="112" value="84" style="flex:1" oninput="$('singBpmVal').textContent=this.value" />
+<!-- Always-Handy TV-Remote Quick Strip -->
+<div id="quickStrip">
+  <button id="btnTouchMode" class="active" onclick="toggleTouchControlMode()" title="Switch between Relative Virtual Joystick and Direct Absolute X/Y">🕹 Relative</button>
+  <button onclick="goHome()">🏠 Home</button>
+  <button onclick="sendPartyHorn()">🎉 Horn</button>
+  <button onclick="openFlashDrawer()">⚡ Flash</button>
+</div>
+
+<!-- Context-Sensitive Compact Bottom Remote Deck -->
+<div id="contextDeck">
+  <!-- Xmas Deck -->
+  <div id="deck-xmas" class="deck-pane active">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:0.76rem;color:var(--muted)">
+      <span>🎄 Snowglobe Tree · Drag pad above to swirl snow</span>
+      <span id="camStats" style="color:var(--accent)">Ready</span>
     </div>
-    <div class="row" style="margin-bottom:6px;align-items:center">
-      <label style="font-size:0.76rem;color:var(--muted);min-width:92px">Transpose: <span id="singKeyVal">0 (F)</span></label>
-      <input type="range" id="singKeySlider" min="-4" max="4" value="0" style="flex:1" oninput="updateSingKeyLabel(this.value)" />
+    <div class="grid-3">
+      <button onclick="toggleToolsDrawer(true, 'beatCard')">🎵 Beat Sync</button>
+      <button onclick="toggleToolsDrawer(true, 'ledCard')">💡 LEDs</button>
+      <button onclick="sendPartyHorn()">🎺 Party Horn</button>
     </div>
-    <div class="row" style="align-items:center">
-      <select id="singPartSelect" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:5px 8px;font-size:0.8rem">
-        <option value="satb" selected>SATB 4-Part Harmony</option>
-        <option value="solo">Soprano Melody Solo</option>
+  </div>
+
+  <!-- New Year's Sing-Along Deck -->
+  <div id="deck-nye" class="deck-pane">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:0.76rem">
+      <span style="color:#ffd166;font-weight:700">🎆 Auld Lang Syne (4-Part SATB)</span>
+      <span id="singStatus" style="color:var(--muted)">Ready</span>
+    </div>
+    <div class="row" style="margin-bottom:6px">
+      <button id="btnSingPlay" class="primary" onclick="toggleSingAlong()" style="background:linear-gradient(135deg,#ffd166,#ff9f1c);color:#090d16;font-weight:700;flex:1">🎶 Sing!</button>
+      <select id="singEngineSelect" onchange="onSingEngineChanged()" style="flex:1.6;min-width:140px;background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:6px;font-size:0.78rem">
+        <option value="organ_choir" selected>⛪ Organ + Human Choir</option>
+        <option value="human_choir">🗣 Human SATB Choir</option>
+        <option value="klatt_live">🤖 Live Klatt Robot Choir</option>
+        <option value="organ_live">🎹 Live Pipe Organ</option>
       </select>
-      <label style="font-size:0.76rem;color:var(--muted)">Organ Bed: <span id="singOrganVal">35%</span></label>
-      <input type="range" id="singOrganSlider" min="0" max="100" value="35" style="flex:1;min-width:80px" oninput="$('singOrganVal').textContent=this.value+'%'" />
+    </div>
+    <div class="row" style="font-size:0.74rem;margin-bottom:4px;justify-content:space-between">
+      <label style="display:inline-flex;align-items:center;gap:4px"><input type="checkbox" id="chkSingBleSpk" checked /> BLE 16k</label>
+      <label style="display:inline-flex;align-items:center;gap:4px"><input type="checkbox" id="chkSingPhoneSpk" /> Phone</label>
+      <label style="display:inline-flex;align-items:center;gap:4px"><input type="checkbox" id="chkSingSway" checked /> Sway</label>
+      <label style="display:inline-flex;align-items:center;gap:4px"><input type="checkbox" id="chkSingLeds" checked /> Sparkle</label>
+      <span style="color:var(--muted)">Vol <span id="singVolVal">85%</span></span>
+    </div>
+    <input type="range" id="singVolSlider" min="10" max="100" value="85" oninput="onSingVolInput(this.value)" style="height:18px" />
+    <div id="singLiveControls" style="display:none;margin-top:5px;padding-top:5px;border-top:1px solid #243554">
+      <div class="row" style="font-size:0.72rem;color:var(--muted)">
+        <span>BPM <b id="singBpmVal" style="color:var(--text)">84</b></span>
+        <input type="range" id="singBpmSlider" min="64" max="112" value="84" style="width:76px" oninput="$('singBpmVal').textContent=this.value" />
+        <span>Key <b id="singKeyVal" style="color:var(--text)">0 (F)</b></span>
+        <input type="range" id="singKeySlider" min="-4" max="4" value="0" style="width:66px" oninput="updateSingKeyLabel(this.value)" />
+        <select id="singPartSelect" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:6px;padding:3px;font-size:0.72rem">
+          <option value="satb" selected>SATB</option>
+          <option value="solo">Solo</option>
+        </select>
+        <span>Org <b id="singOrganVal">35%</b></span>
+        <input type="range" id="singOrganSlider" min="0" max="100" value="35" style="width:52px" oninput="$('singOrganVal').textContent=this.value+'%'" />
+      </div>
     </div>
   </div>
-</div>
 
-<!-- Security Camera & Full-Duplex Video Call -->
-<div class="card">
-  <h2>
-    <span>📷 Security Cam &amp; 📞 Video Call</span>
-    <span id="camStats">Standby</span>
-  </h2>
-  <div id="camStage">
-    <img id="camImg" alt="StackChan Camera Stream" />
-    <video id="phoneSelfPip" autoplay playsinline muted></video>
-    <div id="camPlaceholder">Connect BLE and tap <strong>📷 Security Cam</strong> or <strong>📞 Video Call</strong>.<br><span style="font-size:0.75rem">Touch &amp; drag directly on the video to pan/tilt.</span></div>
-    <div id="camJoyOverlay"><div id="camJoyKnob"></div></div>
-    <div id="camOverlay">
-      <span class="cam-pill"><span class="rec-dot" id="camRecDot"></span><span id="camLiveLabel">STANDBY</span></span>
-      <span class="cam-pill" id="camMetaPill">160×120</span>
+  <!-- Security Camera Deck -->
+  <div id="deck-cam" class="deck-pane">
+    <div class="grid-3" style="margin-bottom:6px">
+      <button id="btnCamPower" class="active" onclick="toggleSecCamPower()" disabled>📹 Cam: ON</button>
+      <button id="btnCamLeds" onclick="toggleSecCamLeds()" disabled>💡 LEDs: OFF</button>
+      <button id="btnCamScreen" class="active" onclick="toggleSecCamScreen()" disabled>🖥 Screen: ON</button>
     </div>
-  </div>
-  <div class="row" style="margin-bottom:8px">
-    <button id="btnSecCamMode" class="primary" onclick="toggleSecCamMode()" disabled>📷 Security Cam</button>
-    <button id="btnVideoCallMode" class="primary" onclick="toggleVideoCallMode()" disabled>📞 Video Call</button>
-    <button id="btnCamPower" class="active" onclick="toggleSecCamPower()" disabled>📹 Camera: ON</button>
-    <button id="btnCamLeds" onclick="toggleSecCamLeds()" disabled>💡 LEDs: OFF</button>
-    <button id="btnCamScreen" class="active" onclick="toggleSecCamScreen()" disabled>🖥 Screen: ON</button>
-  </div>
-  <div class="row" style="align-items:center">
-    <select id="camResSelect" onchange="sendSecCamConfig()" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:6px 8px;font-size:0.82rem">
-      <option value="0" selected>160×120 Fast (~8-14 fps)</option>
-      <option value="1">320×240 Sharp (~3-6 fps)</option>
-    </select>
-    <select id="camQualSelect" onchange="sendSecCamConfig()" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:6px 8px;font-size:0.82rem">
-      <option value="20">Q20 Faster</option>
-      <option value="30" selected>Q30 Balanced</option>
-      <option value="45">Q45 Sharper</option>
-    </select>
-    <select id="camExpSelect" onchange="onCamExpChanged()" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:6px 8px;font-size:0.82rem" title="GC0308 Auto-Exposure Boost">
-      <option value="0" selected>☀ Indoor Bright (3×)</option>
-      <option value="1">🌙 Night Boost (4×)</option>
-      <option value="2">🌤 Normal</option>
-    </select>
-    <button id="btnCamMirror" onclick="toggleSecCamMirror()" disabled title="Horizontal mirror">⇄ Mirror</button>
-    <button id="btnCamFlip" onclick="toggleSecCamFlip()" disabled title="Vertical flip">⇅ Flip</button>
+    <div class="row" style="justify-content:space-between">
+      <select id="camResSelect" onchange="sendSecCamConfig()" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:5px;font-size:0.76rem">
+        <option value="0" selected>160×120 Fast</option>
+        <option value="1">320×240 Sharp</option>
+      </select>
+      <select id="camQualSelect" onchange="sendSecCamConfig()" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:5px;font-size:0.76rem">
+        <option value="20">Q20</option>
+        <option value="30" selected>Q30</option>
+        <option value="45">Q45</option>
+      </select>
+      <select id="camExpSelect" onchange="onCamExpChanged()" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:5px;font-size:0.76rem">
+        <option value="0" selected>☀ Bright 3×</option>
+        <option value="1">🌙 Night 4×</option>
+        <option value="2">🌤 Normal</option>
+      </select>
+      <button id="btnCamMirror" onclick="toggleSecCamMirror()" disabled style="padding:5px 8px">⇄</button>
+      <button id="btnCamFlip" onclick="toggleSecCamFlip()" disabled style="padding:5px 8px">⇅</button>
+    </div>
+    <button id="btnSecCamMode" style="display:none"></button>
   </div>
 
-  <!-- Full-Duplex Video Call Controls (shown while in Video Call mode) -->
-  <div id="videoCallPanel">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-size:0.8rem;color:var(--accent)">
-      <strong>📞 Full-Duplex Call (2-Way Video + 8kHz Voice)</strong>
+  <!-- Full-Duplex Video Call Deck -->
+  <div id="deck-call" class="deck-pane">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:0.75rem">
+      <button id="btnVideoCallMode" class="primary" onclick="toggleVideoCallMode()" disabled style="padding:5px 10px">📞 Start Call</button>
       <span id="callUpStats" style="color:var(--muted);font-family:ui-monospace,Consolas,monospace">TX: —</span>
+      <span style="color:var(--muted)">Spk <b id="callSpkVolVal" style="color:var(--text)">75%</b></span>
     </div>
-    <div class="row" style="margin-bottom:8px">
-      <button id="btnCallPhoneMic" class="active" onclick="toggleCallPhoneMic()">🎙 Phone Mic: ON</button>
-      <button id="btnCallRobotMic" class="active" onclick="toggleCallRobotMic()">🔊 Robot Mic: ON</button>
-      <button id="btnCallPhoneCam" class="active" onclick="toggleCallPhoneCam()">📱 Phone Cam: ON</button>
-      <button id="btnCallFlipCam" onclick="flipCallPhoneCam()">🔄 Flip Phone Cam</button>
-      <button id="btnCallRobotCam" class="active" onclick="toggleCallRobotCam()">🤖 Robot Cam: ON</button>
-      <button id="btnCallEchoDuck" class="active" onclick="toggleCallEchoDuck()" title="Attenuates StackChan mic while its speaker is playing">🔇 Echo Duck: ON</button>
+    <div id="videoCallPanel" style="display:block;margin:0;padding:0;background:none;border:none">
+      <div class="grid-3" style="margin-bottom:5px">
+        <button id="btnCallPhoneMic" class="active" onclick="toggleCallPhoneMic()" style="padding:6px 4px;font-size:0.75rem">🎙 Phone: ON</button>
+        <button id="btnCallRobotMic" class="active" onclick="toggleCallRobotMic()" style="padding:6px 4px;font-size:0.75rem">🔊 Bot: ON</button>
+        <button id="btnCallPhoneCam" class="active" onclick="toggleCallPhoneCam()" style="padding:6px 4px;font-size:0.75rem">📱 Cam: ON</button>
+        <button id="btnCallFlipCam" onclick="flipCallPhoneCam()" style="padding:6px 4px;font-size:0.75rem">🔄 Flip</button>
+        <button id="btnCallRobotCam" class="active" onclick="toggleCallRobotCam()" style="padding:6px 4px;font-size:0.75rem">🤖 Cam: ON</button>
+        <button id="btnCallEchoDuck" class="active" onclick="toggleCallEchoDuck()" style="padding:6px 4px;font-size:0.75rem">🔇 Duck: ON</button>
+      </div>
+      <input type="range" id="callSpkVolSlider" min="0" max="100" value="75" oninput="onCallSpkVolInput(this.value)" style="height:18px" />
     </div>
-    <div>
-      <label style="font-size:0.76rem;color:var(--muted)">StackChan Speaker Volume: <span id="callSpkVolVal">75%</span></label>
-      <input type="range" id="callSpkVolSlider" min="0" max="100" value="75" oninput="onCallSpkVolInput(this.value)" />
+  </div>
+
+  <!-- Face & Expressions Deck -->
+  <div id="deck-face" class="deck-pane">
+    <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:5px;margin-bottom:6px" id="exprButtons">
+      <button data-expr="1" class="active" style="padding:6px 2px">😊</button>
+      <button data-expr="7" style="padding:6px 2px">😍</button>
+      <button data-expr="5" style="padding:6px 2px">😮</button>
+      <button data-expr="4" style="padding:6px 2px">😴</button>
+      <button data-expr="0" style="padding:6px 2px">😐</button>
+      <button data-expr="6" style="padding:6px 2px">😵</button>
+    </div>
+    <div class="row" style="flex-wrap:nowrap">
+      <input type="text" id="speechInput" maxlength="29" placeholder="Say on screen..." style="padding:6px 8px;font-size:0.82rem" />
+      <button class="primary" onclick="sendSpeech()" style="padding:6px 10px">Say</button>
+      <button onclick="clearSpeech()" style="padding:6px 8px">✕</button>
+    </div>
+    <span id="affectionLabel" style="display:none">Affection: 50%</span>
+  </div>
+
+  <!-- 60Hz Visualizer Deck -->
+  <div id="deck-viz" class="deck-pane">
+    <div class="grid-3" style="margin-bottom:6px" id="audioSrcButtons">
+      <button data-src="0" class="active" onclick="setAudioSrc(0)">🎤 Auto</button>
+      <button data-src="1" onclick="setAudioSrc(1)">🎙 Mic</button>
+      <button data-src="2" onclick="setAudioSrc(2)">🔊 USB</button>
+    </div>
+    <div class="grid-2">
+      <button onclick="setScreenMode(2)">✨ Face + Viz Combo</button>
+      <button onclick="toggleToolsDrawer(true, 'beatCard')">🎵 Beat This! Live</button>
     </div>
   </div>
 </div>
 
-<!-- Face & Speech -->
-<div class="card">
-  <h2><span>Screen Mode, Face &amp; Expressions</span><span id="affectionLabel">Affection: 50%</span></h2>
-  <div class="row" style="margin-bottom:8px" id="modeButtons">
-    <button data-mode="3" class="active" onclick="setScreenMode(3)">🎄 Xmas Tree</button>
-    <button data-mode="4" onclick="setScreenMode(4)">📷 Security Cam</button>
-    <button data-mode="5" onclick="setScreenMode(5)">📞 Video Call</button>
-    <button data-mode="1" onclick="setScreenMode(1)">📊 60Hz Viz</button>
-    <button data-mode="0" onclick="setScreenMode(0)">🙂 Face</button>
-    <button data-mode="2" onclick="setScreenMode(2)">✨ Combo</button>
-  </div>
-  <div class="grid-3" style="margin-bottom:10px" id="audioSrcButtons">
-    <button data-src="0" class="active" onclick="setAudioSrc(0)">🎤 Auto (Mic/USB)</button>
-    <button data-src="1" onclick="setAudioSrc(1)">🎙 Mic Only</button>
-    <button data-src="2" onclick="setAudioSrc(2)">🔊 USB Speaker</button>
-  </div>
-  <div class="grid-4" style="margin-bottom:10px" id="exprButtons">
-    <button data-expr="0" class="active">😐 Neutral</button>
-    <button data-expr="1">😊 Happy</button>
-    <button data-expr="7">😍 Love</button>
-    <button data-expr="5">😮 Surprised</button>
-    <button data-expr="4">😴 Sleepy</button>
-    <button data-expr="6">😵 Dizzy</button>
-    <button data-expr="2">😢 Sad</button>
-    <button data-expr="3">😠 Angry</button>
-  </div>
-  <div style="margin-bottom:10px">
-    <label style="font-size:0.78rem;color:var(--muted)">Mouth Open: <span id="mouthVal">0%</span></label>
-    <input type="range" id="mouthSlider" min="0" max="100" value="0" />
-  </div>
-  <div class="row">
-    <input type="text" id="speechInput" maxlength="29" placeholder="Say something on screen..." />
-    <button class="primary" onclick="sendSpeech()">Say</button>
-    <button onclick="clearSpeech()">Clear</button>
+</div> <!-- /remoteShell -->
+
+<!-- Slide-Up Drawer for Infrequent Tools (Firmware Flasher, Beat Studio, LEDs, Sensors) -->
+<div id="toolsBackdrop" onclick="if(event.target===this)toggleToolsDrawer(false)">
+  <div id="toolsSheet">
+    <div id="toolsHeader">
+      <strong style="font-size:0.9rem;color:var(--accent)">⚙ Tools, Firmware Flash &amp; Extras</strong>
+      <button onclick="toggleToolsDrawer(false)" style="padding:5px 10px">✕ Close</button>
+    </div>
+    <div id="toolsBody">
+
+      <!-- Firmware Flasher -->
+      <div class="card" id="flashCard">
+        <h2><span>Firmware Flasher (v0.8.0 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
+        <div class="row" style="margin-bottom:8px">
+          <button id="btnFlashBle" class="primary" onclick="flashViaBleOta()" disabled>⚡ Flash via BLE OTA</button>
+          <button id="btnBootMode" onclick="enterBootloader()" disabled>Reboot to Download</button>
+        </div>
+        <div class="row" style="margin-bottom:8px">
+          <button id="btnFlashSerial" onclick="flashFirmware('serial')">Web Serial</button>
+          <button id="btnFlashUsb" onclick="flashFirmware('webusb')">WebUSB (Android)</button>
+          <a href="./stackchan-webhid-pet-demo.bin" download="stackchan-webhid-pet-demo.bin" style="text-decoration:none">
+            <button type="button">⬇ .bin</button>
+          </a>
+        </div>
+        <div class="row" style="margin-bottom:6px;font-size:0.75rem;color:var(--muted)">
+          <label for="customBin">Local .bin:</label>
+          <input type="file" id="customBin" accept=".bin" style="font-size:0.75rem;color:var(--text);max-width:210px" />
+        </div>
+        <div class="bar-wrap" style="height:10px;margin-bottom:6px">
+          <div class="bar green" id="flashBar" style="width:0%"></div>
+        </div>
+        <div id="flashLog" style="font-family:ui-monospace,Consolas,monospace;font-size:0.7rem;color:var(--muted);background:#090d16;border-radius:8px;padding:7px;max-height:95px;overflow-y:auto;white-space:pre-wrap">Connect BLE and tap "⚡ Flash via BLE OTA" for fast wireless updates (~15s).</div>
+      </div>
+
+      <!-- Connections & Servo / Pet Quick Controls -->
+      <div class="card">
+        <h2><span>USB / HID, Torque &amp; Animations</span></h2>
+        <div class="row" style="margin-bottom:8px">
+          <button id="btnConnectUsb">WebUSB</button>
+          <button id="btnConnect">WebHID</button>
+          <button id="btnTorque" class="active" onclick="toggleTorque()">Torque: ON</button>
+          <button id="btnPet" class="active" onclick="togglePet()">Pet Mode: ON</button>
+        </div>
+        <div class="row">
+          <button onclick="sendAnim(1)">Nod</button>
+          <button onclick="sendAnim(2)">Shake No</button>
+          <button onclick="sendAnim(3)">Wiggle</button>
+          <button onclick="sendAnim(4)">Pet Bob</button>
+        </div>
+        <div style="margin-top:8px">
+          <label style="font-size:0.75rem;color:var(--muted)">Manual Mouth Open: <span id="mouthVal">0%</span></label>
+          <input type="range" id="mouthSlider" min="0" max="100" value="0" />
+        </div>
+      </div>
+
+      <!-- Beat This! Live Zero AI Dance Studio -->
+      <div class="card" id="beatCard">
+        <h2>
+          <span>🎵 Beat This! Live Zero</span>
+          <span id="beatBpm">BPM: —</span>
+        </h2>
+        <div class="row" style="margin-bottom:8px;justify-content:space-between">
+          <div class="row" id="beatDots">
+            <span class="dot" id="bd0" style="width:12px;height:12px"></span>
+            <span class="dot" id="bd1" style="width:12px;height:12px"></span>
+            <span class="dot" id="bd2" style="width:12px;height:12px"></span>
+            <span class="dot" id="bd3" style="width:12px;height:12px"></span>
+            <span id="beatModelStatus" style="font-size:0.74rem;color:var(--muted)">Live Zero not loaded</span>
+          </div>
+          <select id="danceStyle" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:4px 6px;font-size:0.78rem">
+            <option value="1" selected>Measure Sweep</option>
+            <option value="0">Forward Nod</option>
+            <option value="2">Party Sweep</option>
+          </select>
+        </div>
+        <div class="row" style="margin-bottom:6px">
+          <button id="btnBleMicDance" class="primary" onclick="toggleBleMicDance()" disabled>🤖 StackChan Mic (BLE)</button>
+          <button id="btnMicDance" onclick="toggleMicDance()">📱 Phone Mic</button>
+          <label style="display:inline-block">
+            <input type="file" id="songFile" accept="audio/*" style="display:none" onchange="onSongSelected(this)" />
+            <button type="button" onclick="document.getElementById('songFile').click()">🎧 Song File</button>
+          </label>
+        </div>
+        <audio id="songPlayer" controls style="width:100%;display:none;margin-bottom:6px;height:34px"></audio>
+        <div style="margin-bottom:6px">
+          <label style="font-size:0.74rem;color:var(--muted)">SCLM Threshold: <span id="anticVal">1.0</span></label>
+          <input type="range" id="anticSlider" min="2" max="25" value="10" />
+        </div>
+        <div id="beatLog" style="font-family:ui-monospace,Consolas,monospace;font-size:0.7rem;color:var(--muted);background:#090d16;border-radius:8px;padding:7px;max-height:74px;overflow-y:auto">CPJKU Beat This! Live Zero (8.1 MB causal ONNX).</div>
+      </div>
+
+      <!-- Body LEDs & Sounds -->
+      <div class="card" id="ledCard">
+        <h2><span>💡 Body LEDs &amp; Chimes</span></h2>
+        <div class="row" style="margin-bottom:8px">
+          <input type="color" id="ledColor" value="#288cff" />
+          <button onclick="sendLeds(0)">Solid</button>
+          <button onclick="sendLeds(2)">Breathe</button>
+          <button onclick="sendLeds(1)">Rainbow</button>
+          <button onclick="sendLeds(3)">Off</button>
+        </div>
+        <div class="grid-4" style="margin-bottom:8px">
+          <button onclick="sendSound(1)">🎵 Happy</button>
+          <button onclick="sendSound(2)">🐱 Purr</button>
+          <button onclick="sendSound(3)">❗ Chirp</button>
+          <button onclick="sendSound(4)">💤 Sigh</button>
+        </div>
+        <div style="margin-bottom:8px">
+          <label style="font-size:0.74rem;color:var(--muted)">Beep / Chime Volume: <span id="beepVolVal">45%</span></label>
+          <input type="range" id="beepVolSlider" min="0" max="100" value="45" />
+        </div>
+        <div class="row">
+          <button onclick="playBrowserMelody()">🔊 Test USB Spk</button>
+          <button onclick="speakBrowserTts()">🗣 Test TTS</button>
+        </div>
+      </div>
+
+      <!-- Live Sensor Telemetry -->
+      <div class="card">
+        <h2><span>Live Sensors</span><span id="gestureBadge">—</span></h2>
+        <div class="stat-grid">
+          <div class="stat">
+            <div class="k">Top Touch</div>
+            <div class="v" id="vTouch">0 / 0 / 0</div>
+            <div class="bar-wrap"><div class="bar pink" id="bTouch"></div></div>
+          </div>
+          <div class="stat">
+            <div class="k">Proximity</div>
+            <div class="v" id="vProx">0</div>
+            <div class="bar-wrap"><div class="bar" id="bProx"></div></div>
+          </div>
+          <div class="stat">
+            <div class="k">Battery</div>
+            <div class="v" id="vBatt">—</div>
+            <div class="bar-wrap"><div class="bar green" id="bBatt"></div></div>
+          </div>
+        </div>
+        <div class="stat-grid">
+          <div class="stat"><div class="k">Accel X</div><div class="v" id="vAx">0.00</div></div>
+          <div class="stat"><div class="k">Accel Y</div><div class="v" id="vAy">0.00</div></div>
+          <div class="stat"><div class="k">Accel Z</div><div class="v" id="vAz">1.00</div></div>
+        </div>
+        <div id="log">Not connected. Tap "Connect BLE" above.</div>
+      </div>
+
+    </div>
   </div>
 </div>
 
-<!-- LEDs & Sounds -->
-<div class="card">
-  <h2><span>Body LEDs & Sounds</span></h2>
-  <div class="row" style="margin-bottom:10px">
-    <input type="color" id="ledColor" value="#288cff" />
-    <button onclick="sendLeds(0)">Solid</button>
-    <button onclick="sendLeds(2)">Breathe</button>
-    <button onclick="sendLeds(1)">Rainbow</button>
-    <button onclick="sendLeds(3)">Off</button>
-  </div>
-  <div class="grid-4" style="margin-bottom:8px">
-    <button onclick="sendSound(1)">🎵 Happy</button>
-    <button onclick="sendSound(2)">🐱 Purr</button>
-    <button onclick="sendSound(3)">❗ Chirp</button>
-    <button onclick="sendSound(4)">💤 Sigh</button>
-  </div>
-  <div style="margin-bottom:10px">
-    <label style="font-size:0.78rem;color:var(--muted)">Beep / Chime Volume: <span id="beepVolVal">45%</span></label>
-    <input type="range" id="beepVolSlider" min="0" max="100" value="45" />
-  </div>
-  <div class="row">
-    <button class="primary" onclick="playBrowserMelody()">🔊 Test USB Speaker (Browser Audio)</button>
-    <button onclick="speakBrowserTts()">🗣 Test TTS via USB Speaker</button>
-  </div>
-</div>
-
-<!-- Beat This! Live Zero AI Dance Studio -->
-<div class="card">
-  <h2>
-    <span>🎵 Beat This! Live Zero (Causal Streaming)</span>
-    <span id="beatBpm">BPM: —</span>
-  </h2>
-  <div class="row" style="margin-bottom:8px;justify-content:space-between">
-    <div class="row" id="beatDots">
-      <span class="dot" id="bd0" style="width:14px;height:14px"></span>
-      <span class="dot" id="bd1" style="width:14px;height:14px"></span>
-      <span class="dot" id="bd2" style="width:14px;height:14px"></span>
-      <span class="dot" id="bd3" style="width:14px;height:14px"></span>
-      <span id="beatModelStatus" style="font-size:0.78rem;color:var(--muted)">Live Zero not loaded</span>
-    </div>
-    <select id="danceStyle" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:5px 8px;font-size:0.82rem">
-      <option value="1" selected>Measure Sweep</option>
-      <option value="0">Forward Nod Only</option>
-      <option value="2">Party Sweep</option>
-    </select>
-  </div>
-  <div class="row" style="margin-bottom:8px">
-    <button id="btnBleMicDance" class="primary" onclick="toggleBleMicDance()" disabled>🤖 StackChan Mic (BLE)</button>
-    <button id="btnMicDance" onclick="toggleMicDance()">📱 Phone Mic</button>
-    <label style="display:inline-block">
-      <input type="file" id="songFile" accept="audio/*" style="display:none" onchange="onSongSelected(this)" />
-      <button type="button" onclick="document.getElementById('songFile').click()">🎧 Song File</button>
-    </label>
-  </div>
-  <audio id="songPlayer" controls style="width:100%;display:none;margin-bottom:8px;height:36px"></audio>
-  <div style="margin-bottom:6px">
-    <label style="font-size:0.76rem;color:var(--muted)">SCLM Beat Threshold: <span id="anticVal">1.0</span> (Song antic: 70 ms)</label>
-    <input type="range" id="anticSlider" min="2" max="25" value="10" />
-  </div>
-  <div id="beatLog" style="font-family:ui-monospace,Consolas,monospace;font-size:0.72rem;color:var(--muted);background:#090d16;border-radius:8px;padding:8px;max-height:84px;overflow-y:auto">Runs CPJKU Beat This! Live Zero (8.1 MB stateful causal ONNX, 50 fps KV-cached, +40ms predictive SCLM). Stream StackChan's onboard mic over BLE or use your phone mic!</div>
-</div>
-
-<!-- Live Sensor Telemetry -->
-<div class="card">
-  <h2><span>Live Sensors (Input Report ID 1)</span><span id="gestureBadge">—</span></h2>
-  <div class="stat-grid">
-    <div class="stat">
-      <div class="k">Top Touch (F/M/B)</div>
-      <div class="v" id="vTouch">0 / 0 / 0</div>
-      <div class="bar-wrap"><div class="bar pink" id="bTouch"></div></div>
-    </div>
-    <div class="stat">
-      <div class="k">Proximity</div>
-      <div class="v" id="vProx">0</div>
-      <div class="bar-wrap"><div class="bar" id="bProx"></div></div>
-    </div>
-    <div class="stat">
-      <div class="k">Battery</div>
-      <div class="v" id="vBatt">—</div>
-      <div class="bar-wrap"><div class="bar green" id="bBatt"></div></div>
-    </div>
-  </div>
-  <div class="stat-grid">
-    <div class="stat"><div class="k">Accel X (g)</div><div class="v" id="vAx">0.00</div></div>
-    <div class="stat"><div class="k">Accel Y (g)</div><div class="v" id="vAy">0.00</div></div>
-    <div class="stat"><div class="k">Accel Z (g)</div><div class="v" id="vAz">1.00</div></div>
-  </div>
-  <div id="log">Not connected. Plug StackChan via USB-C and tap "Connect USB HID".</div>
-</div>
-
-<!-- Firmware Flasher & Download -->
-<div class="card">
-  <h2><span>Firmware Flasher (v0.7.0 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
-  <div class="row" style="margin-bottom:8px">
-    <button id="btnFlashBle" class="primary" onclick="flashViaBleOta()" disabled title="Wireless OTA update over BLE (requires v0.3.2+)">⚡ Flash via BLE OTA</button>
-    <button id="btnBootMode" onclick="enterBootloader()" disabled title="Reboot StackChan into Download Mode over USB/BLE">Reboot to Download Mode</button>
-  </div>
-  <div class="row" style="margin-bottom:8px">
-    <button id="btnFlashSerial" class="primary" onclick="flashFirmware('serial')">⚡ Flash via Web Serial</button>
-    <button id="btnFlashUsb" class="primary" onclick="flashFirmware('webusb')">⚡ Flash via WebUSB (Android)</button>
-    <a href="./stackchan-webhid-pet-demo.bin" download="stackchan-webhid-pet-demo.bin" style="text-decoration:none">
-      <button type="button">⬇ Download .bin</button>
-    </a>
-  </div>
-  <div class="row" style="margin-bottom:8px;font-size:0.78rem;color:var(--muted)">
-    <label for="customBin">Optional local .bin:</label>
-    <input type="file" id="customBin" accept=".bin" style="font-size:0.78rem;color:var(--text);max-width:220px" />
-  </div>
-  <div class="bar-wrap" style="height:12px;margin-bottom:8px">
-    <div class="bar green" id="flashBar" style="width:0%"></div>
-  </div>
-  <div id="flashLog" style="font-family:ui-monospace,Consolas,monospace;font-size:0.72rem;color:var(--muted);background:#090d16;border-radius:8px;padding:8px;max-height:110px;overflow-y:auto;white-space:pre-wrap">Put StackChan in Download Mode (hold RST next to microSD ~3s until green LED lights, then release — or tap "Reboot to Download Mode" while HID is connected), then click Flash.</div>
+<!-- Hidden legacy modeButtons mirror for setScreenMode sync -->
+<div id="modeButtons" style="display:none">
+  <button data-mode="3"></button><button data-mode="4"></button><button data-mode="5"></button>
+  <button data-mode="1"></button><button data-mode="0"></button><button data-mode="2"></button>
 </div>
 
 <script>
@@ -702,8 +830,8 @@ async function sendOut(bytes) {
     const frame = new Uint8Array(1 + PAYLOAD_LEN);
     frame[0] = VENDOR_MAGIC;
     frame.set(buf, 1);
-    // Coalesce queued head-move packets (0x01) so touchpad dragging stays lag-free
-    if (buf[0] === 0x01 && bleTxQueue.length > 0 && bleTxQueue[bleTxQueue.length - 1][1] === 0x01) {
+    // Coalesce queued head-move (0x01) and joystick velocity (0x12) packets so dragging stays lag-free
+    if ((buf[0] === 0x01 || buf[0] === 0x12) && bleTxQueue.length > 0 && bleTxQueue[bleTxQueue.length - 1][1] === buf[0]) {
       bleTxQueue[bleTxQueue.length - 1] = frame;
     } else {
       if (bleTxQueue.length > 16) bleTxQueue.shift();
@@ -1079,11 +1207,12 @@ function parseTelemetry(dv) {
   $('btnTorque').textContent = `Torque: ${torqueOn ? 'ON' : 'OFF'}`;
   $('btnTorque').className = torqueOn ? 'active' : '';
 
-  $('angleReadout').textContent = `Yaw ${(yaw/10).toFixed(1)}° · Pitch ${(pitch/10).toFixed(1)}°`;
-  $('affectionLabel').textContent = `Affection: ${aff}%`;
+  $('angleReadout').textContent = `${(yaw/10).toFixed(0)}° · ${(pitch/10).toFixed(0)}°`;
+  if ($('affectionLabel')) $('affectionLabel').textContent = `Affection: ${aff}%`;
 
   // Update actual servo feedback puck
-  const px = 50 - (yaw / 1280) * 45;
+  const isCamPov = (curScreenMode === 4 || curScreenMode === 5);
+  const px = isCamPov ? (50 + (yaw / 1280) * 45) : (50 - (yaw / 1280) * 45);
   const py = 95 - ((pitch - 50) / 800) * 90;
   $('actualPuck').style.left = `${Math.max(5, Math.min(95, px))}%`;
   $('actualPuck').style.top  = `${Math.max(5, Math.min(95, py))}%`;
@@ -1109,44 +1238,15 @@ function parseTelemetry(dv) {
   logLine(`RX #${seq} | expr=${expr} aff=${aff} yaw=${yaw} pitch=${pitch} prox=${prox} touch=[${tF},${tM},${tB}]`);
 }
 
-// Virtual Touchpad for Pan/Tilt
-const pad = $('pad');
-const puck = $('puck');
-let dragging = false;
-
-function handlePadPointer(e) {
-  const r = pad.getBoundingClientRect();
-  const nx = Math.max(-1, Math.min(1, ((e.clientX - r.left) / r.width) * 2 - 1));
-  const ny = Math.max(-1, Math.min(1, 1 - ((e.clientY - r.top) / r.height) * 2));
-
-  puck.style.left = `${(nx + 1) * 50}%`;
-  puck.style.top  = `${(1 - ny) * 50}%`;
-
-  // Map: left drag = +yaw (turn left), right drag = -yaw (turn right); up = 850 (85°), down = 50 (5°)
-  const yaw   = Math.round(-nx * 1100);
-  const pitch = Math.round(50 + ((ny + 1) / 2) * 800);
-
-  const now = performance.now();
-  if (now - lastHeadSend >= 50) {
-    lastHeadSend = now;
-    const pkt = new Uint8Array(7);
-    pkt[0] = 0x01; // CMD_SET_HEAD
-    setI16(pkt, 1, yaw);
-    setI16(pkt, 3, pitch);
-    setU16(pkt, 5, 650);
-    sendOut(pkt);
-  }
-}
-
-pad.addEventListener('pointerdown', e => { dragging = true; pad.setPointerCapture(e.pointerId); handlePadPointer(e); });
-pad.addEventListener('pointermove', e => { if (dragging) handlePadPointer(e); });
-pad.addEventListener('pointerup',   () => { dragging = false; });
-
-// Floating Relative Joystick directly on the Security Camera View (#camStage)
+// Unified Hero Stage Touch Controller: Relative Virtual Joystick (default) <-> Direct Absolute X/Y
 const camStage = $('camStage');
+const puck = $('puck');
 const camJoyOverlay = $('camJoyOverlay');
 const camJoyKnob = $('camJoyKnob');
-const CAM_JOY_MAX_R = 42;
+const CAM_JOY_MAX_R = 44;
+
+let touchControlMode = 'relative'; // 'relative' (default) or 'absolute'
+let activeRemoteTab = 'xmas';
 let camJoyPointerId = null;
 let camJoyOriginX = 0;
 let camJoyOriginY = 0;
@@ -1155,12 +1255,118 @@ let camJoyVy = 0;
 let camJoyLastSend = 0;
 let camJoyTimer = null;
 
+function toggleTouchControlMode() {
+  stopCamJoystick();
+  touchControlMode = (touchControlMode === 'relative') ? 'absolute' : 'relative';
+  const isRel = (touchControlMode === 'relative');
+  const btn = $('btnTouchMode');
+  if (btn) {
+    btn.textContent = isRel ? '🕹 Relative' : '🎯 Absolute';
+    btn.className = isRel ? 'active' : '';
+  }
+  puck.style.display = isRel ? 'none' : 'block';
+  if ($('stageHintSub')) {
+    $('stageHintSub').textContent = isRel
+      ? 'Relative Virtual Joystick (consistent speed) · Press head down for Party Horn!'
+      : 'Direct Absolute X/Y Aiming (instant snappy movement)';
+  }
+}
+
+function toggleToolsDrawer(open, scrollToId = null) {
+  const bd = $('toolsBackdrop');
+  if (!bd) return;
+  bd.classList.toggle('open', !!open);
+  if (open && scrollToId) {
+    setTimeout(() => {
+      const el = $(scrollToId);
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  }
+}
+
+function openFlashDrawer() {
+  toggleToolsDrawer(true, 'flashCard');
+}
+
+function sendPartyHorn() {
+  sendOut(new Uint8Array([0x15])); // CMD_PARTY_HORN
+}
+
+function selectRemoteTab(tab) {
+  activeRemoteTab = tab;
+  document.querySelectorAll('#modeTabs button').forEach(b => {
+    b.classList.toggle('active', b.dataset.tab === tab);
+  });
+  document.querySelectorAll('.deck-pane').forEach(p => {
+    p.classList.toggle('active', p.id === 'deck-' + tab);
+  });
+  if ($('singStageBanner')) {
+    $('singStageBanner').style.display = (tab === 'nye') ? 'block' : 'none';
+  }
+  if ($('actualPuck')) {
+    const showPucks = (tab !== 'cam' && tab !== 'call');
+    $('actualPuck').style.display = showPucks ? 'block' : 'none';
+    puck.style.display = (touchControlMode === 'absolute') ? 'block' : 'none';
+  }
+
+  // Switch StackChan screen mode cleanly when switching TV-remote tabs
+  if (tab === 'xmas') {
+    setScreenMode(3);
+    if ($('camLiveLabel')) $('camLiveLabel').textContent = 'XMAS';
+  } else if (tab === 'nye') {
+    if (curScreenMode === 4 || curScreenMode === 5) setScreenMode(0);
+    if ($('camLiveLabel')) $('camLiveLabel').textContent = 'NYE';
+  } else if (tab === 'cam') {
+    setScreenMode(4);
+  } else if (tab === 'call') {
+    // Only auto-start call if BLE is connected, otherwise show the Call deck ready
+    if (bleDev && bleDev.gatt?.connected && curScreenMode !== 5) {
+      setScreenMode(5);
+    } else if ($('camLiveLabel')) {
+      $('camLiveLabel').textContent = 'CALL';
+    }
+  } else if (tab === 'face') {
+    setScreenMode(0);
+    if ($('camLiveLabel')) $('camLiveLabel').textContent = 'FACE';
+  } else if (tab === 'viz') {
+    setScreenMode(1);
+    if ($('camLiveLabel')) $('camLiveLabel').textContent = 'VIZ';
+  }
+}
+
 function sendJoyVel(vx, vy) {
   const pkt = new Uint8Array(3);
   pkt[0] = 0x12; // CMD_JOY_VEL
   pkt[1] = vx & 0xFF;
   pkt[2] = vy & 0xFF;
   sendOut(pkt);
+}
+
+function handleAbsoluteStagePointer(e) {
+  const r = camStage.getBoundingClientRect();
+  const nx = Math.max(-1, Math.min(1, ((e.clientX - r.left) / r.width) * 2 - 1));
+  const ny = Math.max(-1, Math.min(1, 1 - ((e.clientY - r.top) / r.height) * 2));
+
+  puck.style.display = 'block';
+  puck.style.left = `${(nx + 1) * 50}%`;
+  puck.style.top  = `${(1 - ny) * 50}%`;
+
+  const isCamPov = (curScreenMode === 4 || curScreenMode === 5);
+  const yawSign = isCamPov ? (secCamMirror ? -1 : 1) : -1;
+  const pitchSign = (isCamPov && secCamFlip) ? -1 : 1;
+  const yaw   = Math.round(nx * 1100 * yawSign);
+  const pitch = Math.round(50 + (((ny * pitchSign) + 1) / 2) * 800);
+
+  const now = performance.now();
+  if (now - lastHeadSend >= 35) {
+    lastHeadSend = now;
+    const pkt = new Uint8Array(7);
+    pkt[0] = 0x01; // CMD_SET_HEAD
+    setI16(pkt, 1, yaw);
+    setI16(pkt, 3, pitch);
+    setU16(pkt, 5, 780);
+    sendOut(pkt);
+  }
 }
 
 function updateCamJoystickFromEvent(e) {
@@ -1178,27 +1384,28 @@ function updateCamJoystickFromEvent(e) {
   camJoyKnob.style.left = `${52 + dx}px`;
   camJoyKnob.style.top  = `${52 + dy}px`;
 
-  // Normalize to -1..1 with a gentle 12% deadzone
+  // Crisp consistent linear velocity with a tiny 8% deadzone
   let nx = dx / CAM_JOY_MAX_R;
   let ny = -dy / CAM_JOY_MAX_R; // Up = +1, Down = -1
   const mag = Math.hypot(nx, ny);
-  if (mag < 0.12) {
+  if (mag < 0.08) {
     nx = 0; ny = 0;
   } else {
-    const scaled = (mag - 0.12) / 0.88;
+    const scaled = (mag - 0.08) / 0.92;
     nx = (nx / mag) * scaled;
     ny = (ny / mag) * scaled;
   }
 
   // Camera POV: drag right -> +yaw (pan right), drag left -> -yaw (pan left);
-  // auto-invert if user toggled Mirror or Flip so dragging always matches the video!
-  const yawSign = secCamMirror ? -1 : 1;
-  const pitchSign = secCamFlip ? -1 : 1;
+  // auto-invert if user toggled Mirror or Flip so dragging always matches what you see!
+  const isCamPov = (curScreenMode === 4 || curScreenMode === 5);
+  const yawSign = isCamPov ? (secCamMirror ? -1 : 1) : -1;
+  const pitchSign = (isCamPov && secCamFlip) ? -1 : 1;
   camJoyVx = Math.max(-100, Math.min(100, Math.round(nx * 100 * yawSign)));
   camJoyVy = Math.max(-100, Math.min(100, Math.round(ny * 100 * pitchSign)));
 
   const now = performance.now();
-  if (now - camJoyLastSend >= 45) {
+  if (now - camJoyLastSend >= 35) {
     camJoyLastSend = now;
     sendJoyVel(camJoyVx, camJoyVy);
   }
@@ -1206,19 +1413,30 @@ function updateCamJoystickFromEvent(e) {
 
 function stopCamJoystick() {
   if (camJoyPointerId === null) return;
+  const wasRel = (touchControlMode === 'relative');
   camJoyPointerId = null;
   if (camJoyTimer) { clearInterval(camJoyTimer); camJoyTimer = null; }
   camJoyOverlay.style.display = 'none';
   camStage.classList.remove('joy-active');
-  camJoyVx = 0;
-  camJoyVy = 0;
-  sendJoyVel(0, 0);
+  if (wasRel) {
+    camJoyVx = 0;
+    camJoyVy = 0;
+    sendJoyVel(0, 0);
+  }
 }
 
 camStage.addEventListener('pointerdown', (e) => {
   if (!isConnected()) return;
   camJoyPointerId = e.pointerId;
   camStage.setPointerCapture(e.pointerId);
+  camStage.classList.add('joy-active');
+
+  if (touchControlMode === 'absolute') {
+    lastHeadSend = 0;
+    handleAbsoluteStagePointer(e);
+    return;
+  }
+
   const r = camStage.getBoundingClientRect();
   camJoyOriginX = e.clientX - r.left;
   camJoyOriginY = e.clientY - r.top;
@@ -1227,21 +1445,23 @@ camStage.addEventListener('pointerdown', (e) => {
   camJoyKnob.style.left = '52px';
   camJoyKnob.style.top  = '52px';
   camJoyOverlay.style.display = 'block';
-  camStage.classList.add('joy-active');
   camJoyVx = 0;
   camJoyVy = 0;
   camJoyLastSend = 0;
   updateCamJoystickFromEvent(e);
   if (camJoyTimer) clearInterval(camJoyTimer);
   camJoyTimer = setInterval(() => {
-    if (camJoyPointerId !== null && (camJoyVx !== 0 || camJoyVy !== 0)) {
+    if (camJoyPointerId !== null && touchControlMode === 'relative' && (camJoyVx !== 0 || camJoyVy !== 0)) {
       sendJoyVel(camJoyVx, camJoyVy);
     }
-  }, 110);
+  }, 100);
 });
 
 camStage.addEventListener('pointermove', (e) => {
-  if (e.pointerId === camJoyPointerId) {
+  if (e.pointerId !== camJoyPointerId) return;
+  if (touchControlMode === 'absolute') {
+    handleAbsoluteStagePointer(e);
+  } else {
     updateCamJoystickFromEvent(e);
   }
 });
@@ -1317,15 +1537,14 @@ function updateSecCamUi() {
   }
   const btnCall = $('btnVideoCallMode');
   if (btnCall) {
-    btnCall.textContent = inCall ? '📵 End Video Call' : '📞 Video Call';
+    btnCall.textContent = inCall ? '📵 End Call' : '📞 Start Call';
     btnCall.className = inCall ? 'danger' : 'primary';
   }
-  if ($('videoCallPanel')) $('videoCallPanel').style.display = inCall ? 'block' : 'none';
   if ($('phoneSelfPip'))   $('phoneSelfPip').style.display   = (inCall && callPhoneCamOn && callStream) ? 'block' : 'none';
 
   const btnPow = $('btnCamPower');
   if (btnPow) {
-    btnPow.textContent = `📹 Camera: ${secCamPowerOn ? 'ON' : 'OFF'}`;
+    btnPow.textContent = `📹 Cam: ${secCamPowerOn ? 'ON' : 'OFF'}`;
     btnPow.className = secCamPowerOn ? 'active' : '';
   }
   const btnLeds = $('btnCamLeds');
@@ -1335,34 +1554,34 @@ function updateSecCamUi() {
   }
   const btnScr = $('btnCamScreen');
   if (btnScr) {
-    btnScr.textContent = `🖥 Screen: ${secCamScreenOn ? 'ON' : 'Stealth'}`;
+    btnScr.textContent = `🖥 Scr: ${secCamScreenOn ? 'ON' : 'Dark'}`;
     btnScr.className = secCamScreenOn ? 'active' : '';
   }
   if ($('btnCamMirror')) $('btnCamMirror').className = secCamMirror ? 'active' : '';
   if ($('btnCamFlip'))   $('btnCamFlip').className   = secCamFlip ? 'active' : '';
 
   const resStr = (!inCall && $('camResSelect')?.value === '1') ? '320×240' : '160×120';
-  if ($('camMetaPill')) $('camMetaPill').textContent = resStr;
+  if ($('camMetaPill')) $('camMetaPill').textContent = (inCam || inCall) ? resStr : (touchControlMode === 'relative' ? 'JOYSTICK' : 'DIRECT');
 
   if (inCall) {
     if ($('btnCallPhoneMic')) {
-      $('btnCallPhoneMic').textContent = `🎙 Phone Mic: ${callPhoneMicOn ? 'ON' : 'Muted'}`;
+      $('btnCallPhoneMic').textContent = `🎙 Phone: ${callPhoneMicOn ? 'ON' : 'Off'}`;
       $('btnCallPhoneMic').className = callPhoneMicOn ? 'active' : '';
     }
     if ($('btnCallRobotMic')) {
-      $('btnCallRobotMic').textContent = `🔊 Robot Mic: ${callRobotMicOn ? 'ON' : 'Muted'}`;
+      $('btnCallRobotMic').textContent = `🔊 Bot: ${callRobotMicOn ? 'ON' : 'Off'}`;
       $('btnCallRobotMic').className = callRobotMicOn ? 'active' : '';
     }
     if ($('btnCallPhoneCam')) {
-      $('btnCallPhoneCam').textContent = `📱 Phone Cam: ${callPhoneCamOn ? 'ON' : 'OFF'}`;
+      $('btnCallPhoneCam').textContent = `📱 Cam: ${callPhoneCamOn ? 'ON' : 'Off'}`;
       $('btnCallPhoneCam').className = callPhoneCamOn ? 'active' : '';
     }
     if ($('btnCallRobotCam')) {
-      $('btnCallRobotCam').textContent = `🤖 Robot Cam: ${callRobotCamOn ? 'ON' : 'OFF'}`;
+      $('btnCallRobotCam').textContent = `🤖 Cam: ${callRobotCamOn ? 'ON' : 'Off'}`;
       $('btnCallRobotCam').className = callRobotCamOn ? 'active' : '';
     }
     if ($('btnCallEchoDuck')) {
-      $('btnCallEchoDuck').textContent = `🔇 Echo Duck: ${callEchoDuck ? 'ON' : 'OFF'}`;
+      $('btnCallEchoDuck').textContent = `🔇 Duck: ${callEchoDuck ? 'ON' : 'Off'}`;
       $('btnCallEchoDuck').className = callEchoDuck ? 'active' : '';
     }
     return;
@@ -1370,21 +1589,22 @@ function updateSecCamUi() {
 
   if (!inCam || !secCamPowerOn) {
     if ($('camRecDot')) $('camRecDot').className = 'rec-dot';
-    if ($('camLiveLabel')) $('camLiveLabel').textContent = inCam ? 'CAM OFF' : 'STANDBY';
+    if ($('camLiveLabel')) $('camLiveLabel').textContent = inCam ? 'CAM OFF' : activeRemoteTab.toUpperCase();
     if (!inCam) {
       if ($('camImg')) $('camImg').style.display = 'none';
       if ($('camPlaceholder')) {
         $('camPlaceholder').style.display = 'block';
-        $('camPlaceholder').innerHTML = 'Connect BLE and tap <strong>📷 Security Cam</strong> or <strong>📞 Video Call</strong>.<br><span style="font-size:0.75rem">Touch &amp; drag directly on the video to pan/tilt.</span>';
+        $('camPlaceholder').innerHTML = 'Drag anywhere on this pad to aim StackChan.<br><span style="font-size:0.75rem" id="stageHintSub">' +
+          (touchControlMode === 'relative' ? 'Relative Virtual Joystick · Press head down for Party Horn!' : 'Direct Absolute X/Y Aiming') + '</span>';
       }
-      if ($('camStats')) $('camStats').textContent = 'Standby';
+      if ($('camStats')) $('camStats').textContent = 'Ready';
     } else if (!secCamPowerOn) {
       if ($('camImg')) $('camImg').style.display = 'none';
       if ($('camPlaceholder')) {
         $('camPlaceholder').style.display = 'block';
-        $('camPlaceholder').innerHTML = '<strong>Camera is OFF</strong><br><span style="font-size:0.75rem">Tap 📹 Camera: OFF above to turn it back on. LEDs &amp; pan/tilt still work.</span>';
+        $('camPlaceholder').innerHTML = '<strong>Camera is OFF</strong><br><span style="font-size:0.75rem">Tap 📹 Cam: OFF below to turn it back on.</span>';
       }
-      if ($('camStats')) $('camStats').textContent = 'Camera OFF';
+      if ($('camStats')) $('camStats').textContent = 'Cam OFF';
     }
   }
 }

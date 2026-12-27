@@ -42,6 +42,7 @@ enum Command : uint8_t {
     CMD_JOY_VEL         = 0x12, // int8 vx(-100..100, +yaw/-yaw), int8 vy(-100..100, +pitch/-pitch) relative head joystick
     CMD_SET_CALL_CFG    = 0x13, // uint8 camOn, uint8 micOn, uint8 spkVol(0..100), uint8 ledsOn, uint8 quality(15..60), uint8 flags(b0=hmir,b1=vflip,b2..3=expMode,b4=echoDuck)
     CMD_SET_SING_MODE   = 0x14, // uint8 enable(0/1), uint8 volPct(0..100), uint8 sparkleOn(0/1) -> 16kHz BLE IMA-ADPCM speaker + New Year singing face
+    CMD_PARTY_HORN      = 0x15, // Blow celebratory party horn + confetti LEDs + cheerful bounce!
     CMD_ENTER_BOOT      = 0xFE, // magic bytes [0xB0, 0x07] -> reboot into USB ROM download mode
 };
 
