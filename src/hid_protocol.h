@@ -25,7 +25,7 @@ enum Command : uint8_t {
     CMD_SET_HEAD       = 0x01, // int16 yaw_0p1, int16 pitch_0p1, uint16 speed
     CMD_ROTATE_YAW     = 0x02, // int16 velocity (-1000..1000)
     CMD_GO_HOME        = 0x03, // uint16 speed
-    CMD_SET_EXPRESSION = 0x04, // uint8 expr, uint8 mouth(0..100), int8 gaze_x(-100..100), int8 gaze_y(-100..100)
+    CMD_SET_EXPRESSION = 0x04, // uint8 expr, uint8 mouth(0..100), int8 gaze_x(-100..100), int8 gaze_y(-100..100), uint8 mouth_round(0=default, 1..100: wide 'ee' -> round 'oo')
     CMD_SET_ALL_LEDS   = 0x05, // uint8 r, g, b, effect (0=solid, 1=rainbow, 2=breathe, 3=off)
     CMD_SET_ONE_LED    = 0x06, // uint8 idx(0..11), uint8 r, g, b
     CMD_PLAY_SOUND     = 0x07, // uint16 freq, uint16 dur_ms, uint8 preset (0=tone,1=happy,2=purr,3=surprised,4=sleepy)
@@ -41,6 +41,7 @@ enum Command : uint8_t {
     CMD_SET_SEC_CAM     = 0x11, // uint8 camOn, uint8 ledsOn, uint8 screenOn, uint8 resMode(0=160x120,1=320x240), uint8 quality(10..80), uint8 orient(b0=hmir,b1=vflip,b2..3=expMode)
     CMD_JOY_VEL         = 0x12, // int8 vx(-100..100, +yaw/-yaw), int8 vy(-100..100, +pitch/-pitch) relative head joystick
     CMD_SET_CALL_CFG    = 0x13, // uint8 camOn, uint8 micOn, uint8 spkVol(0..100), uint8 ledsOn, uint8 quality(15..60), uint8 flags(b0=hmir,b1=vflip,b2..3=expMode,b4=echoDuck)
+    CMD_SET_SING_MODE   = 0x14, // uint8 enable(0/1), uint8 volPct(0..100), uint8 sparkleOn(0/1) -> 16kHz BLE IMA-ADPCM speaker + New Year singing face
     CMD_ENTER_BOOT      = 0xFE, // magic bytes [0xB0, 0x07] -> reboot into USB ROM download mode
 };
 

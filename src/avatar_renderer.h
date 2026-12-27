@@ -16,6 +16,7 @@ public:
     struct State {
         sc_hid::Expression expr = sc_hid::EXPR_NEUTRAL;
         float mouthOpen = 0.0f;    // 0.0 .. 1.0
+        float mouthRound = 0.45f;  // 0.0 (wide 'ee'/'ay') .. 0.5 ('ah') .. 1.0 (round 'oo'/'oh')
         float gazeX = 0.0f;        // -1.0 .. 1.0
         float gazeY = 0.0f;        // -1.0 .. 1.0
         float blinkOpen = 1.0f;    // 0.0 (closed) .. 1.0 (open)
@@ -25,6 +26,7 @@ public:
         bool usbBeginOk = false;
         bool hidDescReq = false;
         bool petMode = true;
+        bool singingSparkle = false;
         char speech[32] = {0};
         uint32_t nowMs = 0;
     };
@@ -48,6 +50,24 @@ public:
         }
 
         _canvas.fillSprite(bg);
+
+        // Gentle New Year's gold/champagne sparkles around the outer frame while singing
+        if (s.singingSparkle) {
+            static constexpr int16_t kSx[12] = { 26, 54, 292, 266, 32, 286, 62, 258, 160, 128, 194, 42 };
+            static constexpr int16_t kSy[12] = { 46, 178, 52, 176, 118, 122, 42, 44, 34, 42, 40, 202 };
+            for (int i = 0; i < 12; ++i) {
+                float tw = 0.5f + 0.5f * sinf(s.nowMs * 0.0055f + i * 1.37f);
+                if (tw < 0.25f) continue;
+                int sz = (tw > 0.78f) ? 4 : 2;
+                uint16_t col = (i % 3 == 0) ? _canvas.color565(255, 220, 95)
+                             : (i % 3 == 1) ? _canvas.color565(120, 225, 255)
+                                            : _canvas.color565(255, 165, 210);
+                int px = kSx[i];
+                int py = kSy[i] + static_cast<int>(sinf(s.nowMs * 0.002f + i) * 3.0f);
+                _canvas.drawFastHLine(px - sz, py, sz * 2 + 1, col);
+                _canvas.drawFastVLine(px, py - sz, sz * 2 + 1, col);
+            }
+        }
 
         // Breathing & gaze offset
         int breathY = static_cast<int>(s.breath * 4.0f);
@@ -178,12 +198,32 @@ private:
     }
 
     void drawMouth(int x, int y, const State& s, uint16_t fg, uint16_t bg) {
-        if (s.mouthOpen > 0.08f) {
-            int w = 22 + static_cast<int>(s.mouthOpen * 18.0f);
-            int h = 6 + static_cast<int>(s.mouthOpen * 22.0f);
-            _canvas.fillRoundRect(x - w / 2, y - h / 2, w, h, h / 2, fg);
-            if (h > 12) {
-                _canvas.fillRoundRect(x - w / 2 + 4, y - h / 2 + 4, w - 8, h - 8, (h - 8) / 2, bg);
+        if (s.mouthOpen > 0.06f) {
+            float open = s.mouthOpen;
+            float rnd  = s.mouthRound; // 0 = wide smile ('ee'/'ay'), 0.5 = open ('ah'), 1 = round ('oo'/'oh')
+            if (rnd < 0.0f) rnd = 0.0f;
+            if (rnd > 1.0f) rnd = 1.0f;
+
+            // Viseme geometry: wide horizontal oval for 'ee', big open oval for 'ah', tight circle for 'oo'
+            float baseW = 48.0f - rnd * 28.0f;           // 48 px (wide) .. 20 px (round 'O')
+            float baseH = 10.0f + rnd * 8.0f;            // rounder vowels are taller relative to width
+            int w = static_cast<int>(baseW + open * (12.0f - rnd * 6.0f));
+            int h = static_cast<int>(baseH * 0.5f + open * (24.0f + rnd * 4.0f));
+            if (w < 14) w = 14;
+            if (h < 8)  h = 8;
+            int r = (h < w) ? (h / 2) : (w / 2);
+
+            _canvas.fillRoundRect(x - w / 2, y - h / 2, w, h, r, fg);
+            if (h > 10 && w > 12) {
+                uint16_t innerCol = s.singingSparkle ? _canvas.color565(88, 22, 40) : bg;
+                int iw = w - 6;
+                int ih = h - 6;
+                int ir = (ih < iw) ? (ih / 2) : (iw / 2);
+                _canvas.fillRoundRect(x - iw / 2, y - ih / 2, iw, ih, ir, innerCol);
+                if (s.singingSparkle && open > 0.50f && ih > 12) {
+                    // Subtle cute rosy tongue hint on wide-open 'ah' singing vowels
+                    _canvas.fillEllipse(x, y + ih / 2 - 2, iw / 3, 3, _canvas.color565(220, 88, 115));
+                }
             }
             return;
         }

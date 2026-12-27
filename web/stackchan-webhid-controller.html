@@ -307,7 +307,7 @@
 <body>
 
 <header>
-  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.6.1</span></h1>
+  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.72rem;font-weight:600;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 7px">v0.7.0</span></h1>
   <div class="row">
     <button id="btnConnectBle" class="primary">Connect BLE</button>
     <button id="btnConnectUsb">WebUSB</button>
@@ -335,6 +335,65 @@
     <button onclick="sendAnim(4)">Pet Bob</button>
     <button id="btnTorque" class="active" onclick="toggleTorque()">Torque: ON</button>
     <button id="btnPet" class="active" onclick="togglePet()">Pet Mode: ON</button>
+  </div>
+</div>
+
+<!-- New Year's Sing-Along: Auld Lang Syne (4-Part SATB Choir) -->
+<div class="card" style="border-color:#4b4024;background:linear-gradient(180deg,#1a1f2e 0%,#151b2b 100%)">
+  <h2>
+    <span>🎆 Auld Lang Syne — 4-Part SATB Choir</span>
+    <span id="singStatus" style="color:#ffd166">Ready</span>
+  </h2>
+  <div id="singLyricBox" style="background:#0a0f1c;border:1px solid #2f3b58;border-radius:10px;padding:10px 12px;margin-bottom:8px;text-align:center">
+    <div id="singLineText" style="font-size:1.05rem;font-weight:700;color:#ffe699;min-height:1.4em">Should auld acquaintance be forgot...</div>
+    <div id="singSubInfo" style="font-size:0.75rem;color:var(--muted);margin-top:3px;font-family:ui-monospace,Consolas,monospace">SATB Organ Chorale · Key of F Major · 84 BPM</div>
+    <div class="bar-wrap" style="height:6px;margin-top:8px"><div class="bar" id="singProgressBar" style="width:0%;background:linear-gradient(90deg,#ffd166,#ff8fab,#4cc9f0)"></div></div>
+  </div>
+  <div class="row" style="margin-bottom:8px">
+    <button id="btnSingPlay" class="primary" onclick="toggleSingAlong()" style="background:linear-gradient(135deg,#ffd166,#ff9f1c);color:#090d16;font-weight:700">🎶 Sing Auld Lang Syne!</button>
+    <select id="singEngineSelect" onchange="onSingEngineChanged()" style="flex:1;min-width:190px;background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:7px 8px;font-size:0.84rem">
+      <option value="organ_choir" selected>⛪ Cathedral Organ + 4-Part Human Choir (Desktop)</option>
+      <option value="human_choir">🗣 4-Part Human-Vocoder SATB Choir (Desktop)</option>
+      <option value="klatt_live">🤖 Live Klatt Formant Robot Choir (Browser Synth)</option>
+      <option value="organ_live">🎹 Live Pipe Organ SATB Chorale (Browser Synth)</option>
+    </select>
+  </div>
+  <div class="row" style="margin-bottom:8px;font-size:0.8rem">
+    <label style="display:inline-flex;align-items:center;gap:5px;color:var(--text)">
+      <input type="checkbox" id="chkSingBleSpk" checked /> 🤖 Stream to StackChan (BLE 16kHz)
+    </label>
+    <label style="display:inline-flex;align-items:center;gap:5px;color:var(--text)">
+      <input type="checkbox" id="chkSingPhoneSpk" /> 📱 Also play on Phone/USB
+    </label>
+    <label style="display:inline-flex;align-items:center;gap:5px;color:var(--text)">
+      <input type="checkbox" id="chkSingSway" checked /> 🕺 Head Sway
+    </label>
+    <label style="display:inline-flex;align-items:center;gap:5px;color:var(--text)">
+      <input type="checkbox" id="chkSingLeds" checked /> ✨ NYE Sparkle &amp; LEDs
+    </label>
+  </div>
+  <div style="margin-bottom:8px">
+    <label style="font-size:0.76rem;color:var(--muted)">StackChan Singing Volume: <span id="singVolVal">85%</span></label>
+    <input type="range" id="singVolSlider" min="10" max="100" value="85" oninput="onSingVolInput(this.value)" />
+  </div>
+  <div id="singLiveControls" style="display:none;padding:8px 10px;border-radius:10px;background:#0e1626;border:1px solid #263858">
+    <div style="font-size:0.76rem;color:var(--accent);margin-bottom:6px;font-weight:600">🎛 Live Browser Synth Controls (Klatt Formant / Pipe Organ)</div>
+    <div class="row" style="margin-bottom:6px;align-items:center">
+      <label style="font-size:0.76rem;color:var(--muted);min-width:92px">Tempo: <span id="singBpmVal">84</span> BPM</label>
+      <input type="range" id="singBpmSlider" min="64" max="112" value="84" style="flex:1" oninput="$('singBpmVal').textContent=this.value" />
+    </div>
+    <div class="row" style="margin-bottom:6px;align-items:center">
+      <label style="font-size:0.76rem;color:var(--muted);min-width:92px">Transpose: <span id="singKeyVal">0 (F)</span></label>
+      <input type="range" id="singKeySlider" min="-4" max="4" value="0" style="flex:1" oninput="updateSingKeyLabel(this.value)" />
+    </div>
+    <div class="row" style="align-items:center">
+      <select id="singPartSelect" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:5px 8px;font-size:0.8rem">
+        <option value="satb" selected>SATB 4-Part Harmony</option>
+        <option value="solo">Soprano Melody Solo</option>
+      </select>
+      <label style="font-size:0.76rem;color:var(--muted)">Organ Bed: <span id="singOrganVal">35%</span></label>
+      <input type="range" id="singOrganSlider" min="0" max="100" value="35" style="flex:1;min-width:80px" oninput="$('singOrganVal').textContent=this.value+'%'" />
+    </div>
   </div>
 </div>
 
@@ -530,7 +589,7 @@
 
 <!-- Firmware Flasher & Download -->
 <div class="card">
-  <h2><span>Firmware Flasher (v0.6.1 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
+  <h2><span>Firmware Flasher (v0.7.0 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
   <div class="row" style="margin-bottom:8px">
     <button id="btnFlashBle" class="primary" onclick="flashViaBleOta()" disabled title="Wireless OTA update over BLE (requires v0.3.2+)">⚡ Flash via BLE OTA</button>
     <button id="btnBootMode" onclick="enterBootloader()" disabled title="Reboot StackChan into Download Mode over USB/BLE">Reboot to Download Mode</button>
@@ -712,6 +771,7 @@ $('btnConnectBle').addEventListener('click', async () => {
       bleRxStash = new Uint8Array(0);
       if (bleMicRunning) stopBleMicDance(false);
       if (typeof stopVideoCall === 'function') stopVideoCall(false);
+      if (typeof stopSingAlong === 'function' && singRunning) stopSingAlong(false);
       if (typeof stopCamJoystick === 'function') stopCamJoystick();
       resetCamViewerState('BLE Disconnected');
       updateConnUi();
@@ -2640,6 +2700,7 @@ async function flashViaBleOta() {
   }
   if (bleMicRunning) await stopBleMicDance(true);
   if (typeof stopVideoCall === 'function' && callActive) stopVideoCall(false);
+  if (typeof stopSingAlong === 'function' && singRunning) stopSingAlong(false);
   if (typeof stopCamJoystick === 'function') stopCamJoystick();
   bleCallAudioQueue = [];
   bleCallVideoQueue = [];
@@ -3064,6 +3125,622 @@ async function flashFirmware(mode) {
     }
     btnS.disabled = false;
     btnU.disabled = false;
+  }
+}
+
+// ============================================================================
+// New Year's Sing-Along Studio: Auld Lang Syne (4-Part SATB Choir & Pipe Organ)
+// Supports ALL 4 engines on Android Chrome -> StackChan (BLE 16kHz ADPCM or USB/Phone):
+//   1. Cathedral Organ + 4-Part Human-Vocoder SATB Choir (precomputed desktop .adpcm)
+//   2. 4-Part Human-Vocoder SATB Choir A Cappella        (precomputed desktop .adpcm)
+//   3. Live Klatt Formant 4-Part Robot Choir             (live Web Audio OfflineAudioContext)
+//   4. Live Cathedral Pipe Organ 4-Part Chorale          (live Web Audio OfflineAudioContext)
+// ============================================================================
+const SING_SR = 16000;
+const SING_FRAME_SAMPLES = 401;  // 25.0625 ms @ 16 kHz
+const SING_PAYLOAD_BYTES = 200;  // 400 nibbles
+const SING_PKT_BYTES = 207;      // [0x4D, 0x55, seq(2), pred(2), idx(1), 200 B]
+
+let singScoreCache = null;
+const singTrackCache = {}; // engine -> { packets: Uint8Array[], pcm: Float32Array, sr: 16000 }
+let singRunning = false;
+let singRafId = null;
+let singBleTimer = null;
+let singAudioCtx = null;
+let singAudioSrc = null;
+let singStartPerfMs = 0;
+let singNextPktIdx = 0;
+let singCurPackets = null;
+let singCurBpm = 84;
+let singCurTranspose = 0;
+let singLastLine = '';
+let singLastExprMs = 0;
+let singLastSwayMs = 0;
+let singLastLedMs = 0;
+
+const SING_KEY_NAMES = ['Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A'];
+const NOTE_NAMES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+function midiName(m) { return NOTE_NAMES[((m % 12) + 12) % 12] + (Math.floor(m / 12) - 1); }
+function midiToHz(m) { return 440.0 * Math.pow(2, (m - 69) / 12); }
+
+function updateSingKeyLabel(semi) {
+  const s = parseInt(semi, 10) || 0;
+  const kName = SING_KEY_NAMES[s + 4] || 'F';
+  $('singKeyVal').textContent = `${s > 0 ? '+' + s : s} (${kName})`;
+}
+
+function onSingEngineChanged() {
+  const eng = $('singEngineSelect').value;
+  const isLive = (eng === 'klatt_live' || eng === 'organ_live');
+  $('singLiveControls').style.display = isLive ? 'block' : 'none';
+}
+
+function onSingVolInput(v) {
+  const pct = parseInt(v, 10) || 85;
+  $('singVolVal').textContent = pct + '%';
+  if (singRunning && isConnected()) {
+    const spkOn = $('chkSingLeds').checked ? 1 : 0;
+    sendOut(new Uint8Array([0x14, 1, pct, spkOn]));
+  }
+}
+
+async function ensureSingScoreLoaded() {
+  if (singScoreCache) return singScoreCache;
+  const resp = await fetch('./audio/auld_lang_syne_score.json?t=' + Date.now());
+  if (!resp.ok) throw new Error('Score fetch failed (' + resp.status + ')');
+  singScoreCache = await resp.json();
+  return singScoreCache;
+}
+
+function decodeScadContainer(buf) {
+  const u8 = new Uint8Array(buf);
+  const dv = new DataView(buf);
+  if (u8.length < 12 || u8[0] !== 0x53 || u8[1] !== 0x43 || u8[2] !== 0x41 || u8[3] !== 0x44) {
+    throw new Error('Invalid SCAD audio container');
+  }
+  const sr = dv.getUint16(4, true);
+  const frameSamples = dv.getUint16(6, true);
+  const pktBytes = dv.getUint16(8, true);
+  const nFrames = dv.getUint16(10, true);
+  const packets = [];
+  const pcm = new Float32Array(nFrames * frameSamples);
+  const payloadLen = pktBytes - 7;
+
+  let outOff = 0;
+  for (let f = 0; f < nFrames; f++) {
+    const base = 12 + f * pktBytes;
+    const pkt = u8.subarray(base, base + pktBytes);
+    packets.push(pkt);
+
+    // Also decode to Float32 PCM for optional Phone/USB speaker playback
+    const pdv = new DataView(pkt.buffer, pkt.byteOffset, pkt.byteLength);
+    let pred = pdv.getInt16(4, true);
+    let idx = Math.max(0, Math.min(88, pkt[6]));
+    pcm[outOff++] = pred / 32768.0;
+    for (let i = 7; i < pktBytes; i++) {
+      const b = pkt[i];
+      for (let sh = 0; sh <= 4; sh += 4) {
+        const code = (b >> sh) & 0x0F;
+        const step = ADPCM_STEP_TAB[idx];
+        let diff = step >> 3;
+        if (code & 4) diff += step;
+        if (code & 2) diff += (step >> 1);
+        if (code & 1) diff += (step >> 2);
+        pred = (code & 8) ? (pred - diff) : (pred + diff);
+        if (pred > 32767) pred = 32767;
+        else if (pred < -32768) pred = -32768;
+        idx += ADPCM_IDX_TAB[code];
+        if (idx < 0) idx = 0;
+        else if (idx > 88) idx = 88;
+        pcm[outOff++] = pred / 32768.0;
+      }
+    }
+  }
+  return { packets, pcm, sr };
+}
+
+function encodeFloatToMusicAdpcmPackets(pcmFloat) {
+  const nFrames = Math.ceil(pcmFloat.length / SING_FRAME_SAMPLES);
+  const packets = [];
+  let stepIdx = 0;
+  for (let seq = 0; seq < nFrames; seq++) {
+    const pkt = new Uint8Array(SING_PKT_BYTES);
+    const start = seq * SING_FRAME_SAMPLES;
+    const s0 = start < pcmFloat.length ? pcmFloat[start] : 0;
+    let pred = Math.max(-32768, Math.min(32767, Math.round(s0 * 32767)));
+    let idx = stepIdx;
+    pkt[0] = 0x4D; // 'M'
+    pkt[1] = 0x55; // 'U'
+    pkt[2] = seq & 0xFF;
+    pkt[3] = (seq >> 8) & 0xFF;
+    pkt[4] = pred & 0xFF;
+    pkt[5] = (pred >> 8) & 0xFF;
+    pkt[6] = idx & 0xFF;
+
+    function encSample(sf) {
+      const sample = Math.max(-32768, Math.min(32767, Math.round(sf * 32767)));
+      let step = ADPCM_STEP_TAB[idx];
+      let diff = sample - pred;
+      let code = 0;
+      if (diff < 0) { code = 8; diff = -diff; }
+      let vpdiff = step >> 3;
+      if (diff >= step) { code |= 4; diff -= step; vpdiff += step; }
+      step >>= 1;
+      if (diff >= step) { code |= 2; diff -= step; vpdiff += step; }
+      step >>= 1;
+      if (diff >= step) { code |= 1; vpdiff += step; }
+      pred = (code & 8) ? (pred - vpdiff) : (pred + vpdiff);
+      if (pred > 32767) pred = 32767;
+      else if (pred < -32768) pred = -32768;
+      idx += ADPCM_IDX_TAB[code];
+      if (idx < 0) idx = 0;
+      else if (idx > 88) idx = 88;
+      return code;
+    }
+
+    let pos = 7;
+    for (let i = 1; i < SING_FRAME_SAMPLES; i += 2) {
+      const a = (start + i) < pcmFloat.length ? pcmFloat[start + i] : 0;
+      const b = (start + i + 1) < pcmFloat.length ? pcmFloat[start + i + 1] : 0;
+      pkt[pos++] = encSample(a) | (encSample(b) << 4);
+    }
+    stepIdx = idx;
+    packets.push(pkt);
+  }
+  return packets;
+}
+
+// Klatt Vowel Formant Table: [F1, F2, F3, voicedGain, noiseGain, noiseFreq]
+const KLATT_PHONEMES = {
+  AA: [730, 1090, 2440, 1.00, 0.00, 3500],
+  AE: [660, 1720, 2410, 0.96, 0.00, 3500],
+  AH: [600, 1180, 2390, 0.92, 0.00, 3500],
+  AO: [540,  860, 2410, 1.00, 0.00, 3500],
+  EH: [530, 1840, 2480, 0.94, 0.00, 3500],
+  ER: [490, 1350, 1690, 0.90, 0.00, 3500],
+  EY: [450, 2100, 2650, 0.94, 0.00, 3500],
+  IY: [290, 2290, 3010, 0.88, 0.00, 3500],
+  UH: [440, 1020, 2240, 0.90, 0.00, 3500],
+  UW: [310,  870, 2240, 0.92, 0.00, 3500],
+  L:  [360, 1050, 2550, 0.72, 0.00, 3000],
+  R:  [420, 1300, 1600, 0.72, 0.00, 3000],
+  W:  [300,  750, 2200, 0.70, 0.00, 2500],
+  Y:  [280, 2200, 3000, 0.72, 0.00, 3500],
+  M:  [260, 1050, 2200, 0.50, 0.00, 2000],
+  N:  [260, 1450, 2300, 0.50, 0.00, 2500],
+  B:  [260, 1000, 2200, 0.30, 0.14, 1400],
+  D:  [280, 1650, 2600, 0.30, 0.18, 2800],
+  G:  [280, 1400, 2300, 0.30, 0.16, 2000],
+  P:  [300, 1000, 2200, 0.04, 0.28, 1600],
+  T:  [300, 1700, 2600, 0.04, 0.34, 3800],
+  K:  [300, 1400, 2300, 0.04, 0.30, 2400],
+  F:  [320, 1200, 2400, 0.05, 0.38, 4200],
+  V:  [320, 1200, 2400, 0.48, 0.24, 3800],
+  S:  [320, 1600, 2600, 0.03, 0.50, 5200],
+  SH: [320, 1800, 2500, 0.03, 0.52, 2900],
+};
+
+// Live Browser Synthesis via OfflineAudioContext (renders 4-part SATB Klatt Choir + Pipe Organ in ~0.3s!)
+async function renderLiveBrowserTrack(score, engine, bpm, transpose, satbMode, organBlend) {
+  const beatSec = 60.0 / bpm;
+  const totalSec = score.totalBeats * beatSec + 1.4;
+  const totalSamples = Math.ceil(totalSec * SING_SR);
+  const ctx = new OfflineAudioContext(1, totalSamples, SING_SR);
+
+  const master = ctx.createGain();
+  master.gain.value = 0.85;
+  master.connect(ctx.destination);
+
+  // Subtle algorithmic reverb (3 short feedback delays) for choir warmth
+  const revIn = ctx.createGain();
+  revIn.gain.value = 0.22;
+  const revLp = ctx.createBiquadFilter();
+  revLp.type = 'lowpass'; revLp.frequency.value = 2800;
+  revIn.connect(revLp);
+  for (const [dSec, fb] of [[0.031, 0.45], [0.047, 0.42], [0.067, 0.38]]) {
+    const del = ctx.createDelay(0.15);
+    del.delayTime.value = dSec;
+    const g = ctx.createGain();
+    g.gain.value = fb;
+    revLp.connect(del);
+    del.connect(g);
+    g.connect(del);
+    del.connect(master);
+  }
+
+  // Shared white noise buffer for consonants (sh, s, f, t, k)
+  const noiseBuf = ctx.createBuffer(1, SING_SR * 2, SING_SR);
+  const nd = noiseBuf.getChannelData(0);
+  for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+
+  // 1. Live 4-Part Klatt Formant Singing Voices
+  if (engine === 'klatt_live') {
+    const voiceSpecs = (satbMode === 'solo')
+      ? [{ idx: 0, gain: 0.65, vt: 1.06, vibHz: 5.5, vibCents: 14 }]
+      : [
+          { idx: 0, gain: 0.42, vt: 1.10, vibHz: 5.6, vibCents: 15 }, // Soprano
+          { idx: 1, gain: 0.25, vt: 1.00, vibHz: 5.2, vibCents: 12 }, // Alto
+          { idx: 2, gain: 0.25, vt: 0.88, vibHz: 5.4, vibCents: 13 }, // Tenor
+          { idx: 3, gain: 0.28, vt: 0.78, vibHz: 4.9, vibCents: 10 }, // Bass
+        ];
+
+    for (const vs of voiceSpecs) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      const vibOsc = ctx.createOscillator();
+      vibOsc.frequency.value = vs.vibHz;
+      const vibGain = ctx.createGain();
+      vibGain.gain.value = vs.vibCents;
+      vibOsc.connect(vibGain);
+      vibGain.connect(osc.detune);
+
+      // 3 Parallel Formant Bandpass Resonators (F1, F2, F3)
+      const f1 = ctx.createBiquadFilter(); f1.type = 'bandpass'; f1.Q.value = 6.5;
+      const f2 = ctx.createBiquadFilter(); f2.type = 'bandpass'; f2.Q.value = 9.0;
+      const f3 = ctx.createBiquadFilter(); f3.type = 'bandpass'; f3.Q.value = 11.0;
+      const g1 = ctx.createGain(); g1.gain.value = 1.0;
+      const g2 = ctx.createGain(); g2.gain.value = 0.68;
+      const g3 = ctx.createGain(); g3.gain.value = 0.34;
+      const vAmp = ctx.createGain();
+      vAmp.gain.setValueAtTime(0.0001, 0);
+
+      osc.connect(f1); osc.connect(f2); osc.connect(f3);
+      f1.connect(g1); f2.connect(g2); f3.connect(g3);
+      g1.connect(vAmp); g2.connect(vAmp); g3.connect(vAmp);
+
+      // Consonant fricative noise path (only Soprano carries strong consonants so choir stays super clean!)
+      let nSrc = null, nFilt = null, nAmp = null;
+      if (vs.idx === 0) {
+        nSrc = ctx.createBufferSource();
+        nSrc.buffer = noiseBuf;
+        nSrc.loop = true;
+        nFilt = ctx.createBiquadFilter();
+        nFilt.type = 'bandpass'; nFilt.Q.value = 2.8;
+        nAmp = ctx.createGain();
+        nAmp.gain.setValueAtTime(0.0001, 0);
+        nSrc.connect(nFilt); nFilt.connect(nAmp);
+        nAmp.connect(master); nAmp.connect(revIn);
+      }
+
+      const vOut = ctx.createGain();
+      vOut.gain.value = vs.gain;
+      vAmp.connect(vOut);
+      vOut.connect(master);
+      vOut.connect(revIn);
+
+      for (const ev of score.events) {
+        const t0 = ev.b * beatSec;
+        const dur = ev.d * beatSec;
+        const hz = midiToHz(ev.satb[vs.idx] + transpose);
+        osc.frequency.setTargetAtTime(hz, t0, 0.014);
+
+        for (const ph of ev.ph) {
+          const pt = t0 + ph.t * dur;
+          const pd = Math.max(0.025, ph.w * dur);
+          const kp = KLATT_PHONEMES[ph.p] || KLATT_PHONEMES.AH;
+          f1.frequency.setTargetAtTime(Math.min(7000, kp[0] * vs.vt), pt, 0.015);
+          f2.frequency.setTargetAtTime(Math.min(7000, kp[1] * vs.vt), pt, 0.015);
+          f3.frequency.setTargetAtTime(Math.min(7200, kp[2] * vs.vt), pt, 0.015);
+          vAmp.gain.setTargetAtTime(Math.max(0.0001, kp[3]), pt, 0.012);
+          if (nAmp && nFilt) {
+            nFilt.frequency.setTargetAtTime(kp[5], pt, 0.01);
+            nAmp.gain.setTargetAtTime(Math.max(0.0001, kp[4] * 0.45), pt, 0.008);
+          }
+          void pd;
+        }
+        // Subtle articulation dip at note end
+        const tEnd = Math.max(t0 + 0.03, t0 + dur - 0.025);
+        vAmp.gain.setTargetAtTime(0.05, tEnd, 0.012);
+        if (nAmp) nAmp.gain.setTargetAtTime(0.0001, tEnd, 0.01);
+      }
+
+      const tFin = score.totalBeats * beatSec;
+      vAmp.gain.setTargetAtTime(0.0001, tFin, 0.08);
+      if (nAmp) nAmp.gain.setTargetAtTime(0.0001, tFin, 0.04);
+
+      osc.start(0); osc.stop(totalSec);
+      vibOsc.start(0); vibOsc.stop(totalSec);
+      if (nSrc) { nSrc.start(0); nSrc.stop(totalSec); }
+    }
+  }
+
+  // 2. Live Cathedral Pipe Organ SATB Chorale (Principal 8' + Octave 4' + Subbass 16')
+  const orgLevel = (engine === 'organ_live') ? 0.85 : (organBlend * 0.55);
+  if (orgLevel > 0.02) {
+    const orgBus = ctx.createGain();
+    orgBus.gain.value = orgLevel;
+    const orgLp = ctx.createBiquadFilter();
+    orgLp.type = 'lowpass'; orgLp.frequency.value = 3400;
+    orgBus.connect(orgLp);
+    orgLp.connect(master);
+    orgLp.connect(revIn);
+
+    // Custom pipe organ PeriodicWave (Principal 8' + Octave 4' + Twelfth + Superoctave)
+    const imag = new Float32Array([0, 1.0, 0.62, 0.28, 0.30, 0.10, 0.12, 0.04, 0.05]);
+    const real = new Float32Array(imag.length);
+    const organWave = ctx.createPeriodicWave(real, imag);
+
+    const partGains = [0.26, 0.18, 0.18, 0.28];
+    for (let vi = 0; vi < 4; vi++) {
+      const osc = ctx.createOscillator();
+      osc.setPeriodicWave(organWave);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, 0);
+      osc.connect(g); g.connect(orgBus);
+
+      // 16' Pedal Subbass octave below Bass
+      let subOsc = null, subG = null;
+      if (vi === 3) {
+        subOsc = ctx.createOscillator();
+        subOsc.type = 'triangle';
+        subG = ctx.createGain();
+        subG.gain.setValueAtTime(0.0001, 0);
+        subOsc.connect(subG); subG.connect(orgBus);
+      }
+
+      for (const ev of score.events) {
+        const t0 = ev.b * beatSec;
+        const hz = midiToHz(ev.satb[vi] + transpose);
+        osc.frequency.setValueAtTime(hz, t0);
+        g.gain.setTargetAtTime(partGains[vi], t0, 0.018);
+        if (subOsc && subG) {
+          subOsc.frequency.setValueAtTime(hz * 0.5, t0);
+          subG.gain.setTargetAtTime(0.22, t0, 0.025);
+        }
+      }
+      const tFin = score.totalBeats * beatSec;
+      g.gain.setTargetAtTime(0.0001, tFin, 0.12);
+      if (subG) subG.gain.setTargetAtTime(0.0001, tFin, 0.14);
+      osc.start(0); osc.stop(totalSec);
+      if (subOsc) { subOsc.start(0); subOsc.stop(totalSec); }
+    }
+  }
+
+  const rendered = await ctx.startRendering();
+  const raw = rendered.getChannelData(0);
+  // Soft normalize to -1.5 dBFS
+  let pk = 0.001;
+  for (let i = 0; i < raw.length; i++) { const a = Math.abs(raw[i]); if (a > pk) pk = a; }
+  const norm = new Float32Array(raw.length);
+  const scale = 1.15 / pk;
+  for (let i = 0; i < raw.length; i++) norm[i] = Math.tanh(raw[i] * scale) * 0.88;
+
+  const packets = encodeFloatToMusicAdpcmPackets(norm);
+  return { packets, pcm: norm, sr: SING_SR };
+}
+
+async function toggleSingAlong() {
+  if (singRunning) {
+    stopSingAlong(true);
+    return;
+  }
+  const btn = $('btnSingPlay');
+  btn.disabled = true;
+  try {
+    const engine = $('singEngineSelect').value;
+    const wantBle = $('chkSingBleSpk').checked && !!(bleDev && bleDev.gatt?.connected && bleRxChar);
+    const wantPhone = $('chkSingPhoneSpk').checked || !wantBle;
+
+    $('singStatus').textContent = 'Loading...';
+    const score = await ensureSingScoreLoaded();
+
+    let track = null;
+    if (engine === 'organ_choir' || engine === 'human_choir') {
+      singCurBpm = score.bpm;
+      singCurTranspose = 0;
+      if (!singTrackCache[engine]) {
+        $('singStatus').textContent = 'Fetching SATB Choir...';
+        const url = `./audio/auld_${engine}.adpcm?t=` + Date.now();
+        const r = await fetch(url);
+        if (!r.ok) throw new Error('Audio fetch failed (' + r.status + ')');
+        singTrackCache[engine] = decodeScadContainer(await r.arrayBuffer());
+      }
+      track = singTrackCache[engine];
+    } else {
+      singCurBpm = parseInt($('singBpmSlider').value, 10) || 84;
+      singCurTranspose = parseInt($('singKeySlider').value, 10) || 0;
+      const satbMode = $('singPartSelect').value;
+      const organBlend = (parseInt($('singOrganSlider').value, 10) || 35) / 100.0;
+      $('singStatus').textContent = 'Synthesizing SATB...';
+      track = await renderLiveBrowserTrack(score, engine, singCurBpm, singCurTranspose, satbMode, organBlend);
+    }
+
+    // Stop conflicting BLE streaming modes cleanly
+    if (bleMicRunning) await stopBleMicDance(false);
+    if (callActive) stopVideoCall(false);
+    if (curScreenMode === 4 || curScreenMode === 5) {
+      curScreenMode = 0;
+      updateSecCamUi();
+    }
+
+    singCurPackets = track.packets;
+    singNextPktIdx = 0;
+    singLastLine = '';
+    singLastExprMs = 0;
+    singLastSwayMs = 0;
+    singLastLedMs = 0;
+    singRunning = true;
+
+    const volPct = parseInt($('singVolSlider').value, 10) || 85;
+    const spkSparkle = $('chkSingLeds').checked ? 1 : 0;
+    if (isConnected()) {
+      sendOut(new Uint8Array([0x0E, 0])); // Switch to StackChan Face!
+      sendOut(new Uint8Array([0x14, wantBle ? 1 : 0, volPct, spkSparkle]));
+    }
+
+    // Start local phone / USB-C speaker playback if enabled
+    if (wantPhone) {
+      if (!singAudioCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        singAudioCtx = new AC();
+      }
+      if (singAudioCtx.state === 'suspended') await singAudioCtx.resume();
+      const ab = singAudioCtx.createBuffer(1, track.pcm.length, track.sr);
+      ab.getChannelData(0).set(track.pcm);
+      singAudioSrc = singAudioCtx.createBufferSource();
+      singAudioSrc.buffer = ab;
+      singAudioSrc.connect(singAudioCtx.destination);
+      singAudioSrc.start(singAudioCtx.currentTime + 0.10); // Align with 100 ms BLE pre-roll
+    }
+
+    singStartPerfMs = performance.now() + 100;
+
+    // Paced 16 kHz BLE IMA-ADPCM music packet feeder (25.0625 ms per 207 B packet, 4-pkt pre-roll)
+    if (wantBle) {
+      const PKT_MS = (SING_FRAME_SAMPLES / SING_SR) * 1000.0; // 25.0625 ms
+      // Pre-roll 4 packets (~100 ms) so StackChan's speaker buffer never underruns
+      for (let k = 0; k < 4 && singNextPktIdx < singCurPackets.length; k++) {
+        bleCallAudioQueue.push(singCurPackets[singNextPktIdx++]);
+      }
+      pumpBleTx();
+
+      singBleTimer = setInterval(() => {
+        if (!singRunning || !singCurPackets || bleOtaRunning) return;
+        const elapsedMs = performance.now() - singStartPerfMs;
+        // Stay ~100 ms ahead of real-time playback cursor
+        const targetIdx = Math.floor((elapsedMs + 100) / PKT_MS);
+        let pushed = 0;
+        while (singNextPktIdx <= targetIdx && singNextPktIdx < singCurPackets.length && pushed < 4) {
+          if (bleCallAudioQueue.length < 10) {
+            bleCallAudioQueue.push(singCurPackets[singNextPktIdx++]);
+            pushed++;
+          } else {
+            break;
+          }
+        }
+        if (pushed > 0) pumpBleTx();
+      }, 20);
+    }
+
+    btn.textContent = '⏹ Stop Singing';
+    btn.style.background = 'var(--danger)';
+    btn.style.color = '#fff';
+    $('singStatus').textContent = wantBle ? 'Singing (BLE 16kHz)' : 'Singing (Phone/USB)';
+    singAnimLoop();
+  } catch (e) {
+    $('singStatus').textContent = 'Error';
+    $('singLineText').textContent = 'Sing error: ' + (e?.message || e);
+    logLine('Sing error: ' + (e?.message || e));
+    stopSingAlong(false);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function singAnimLoop() {
+  if (!singRunning || !singScoreCache) return;
+  const now = performance.now();
+  const elapsedSec = Math.max(0, (now - singStartPerfMs) / 1000.0);
+  const beatSec = 60.0 / singCurBpm;
+  const curBeat = elapsedSec / beatSec;
+  const totalBeats = singScoreCache.totalBeats;
+
+  if (curBeat >= totalBeats + 1.4) {
+    stopSingAlong(true);
+    $('singStatus').textContent = 'Happy New Year! 🎉';
+    return;
+  }
+
+  const pct = Math.min(100, (curBeat / totalBeats) * 100);
+  $('singProgressBar').style.width = pct.toFixed(1) + '%';
+
+  // Find active note & phoneme viseme
+  let activeEv = null;
+  for (let i = 0; i < singScoreCache.events.length; i++) {
+    const ev = singScoreCache.events[i];
+    if (curBeat >= ev.b && curBeat < ev.b + ev.d) {
+      activeEv = ev;
+      break;
+    }
+  }
+
+  let mouthOpen = 0;
+  let mouthRound = 45;
+  let expr = 1; // EXPR_HAPPY
+  if (activeEv) {
+    const frac = (curBeat - activeEv.b) / Math.max(0.05, activeEv.d);
+    let actPh = activeEv.ph[0];
+    for (const ph of activeEv.ph) {
+      if (frac >= ph.t) actPh = ph;
+    }
+    // Gentle syllable attack/release envelope for natural lip motion
+    const env = Math.min(1, frac * 8) * Math.min(1, (1 - frac) * 6 + 0.25);
+    mouthOpen = Math.round(Math.max(0, Math.min(100, actPh.mo * 100 * (0.45 + 0.55 * env))));
+    mouthRound = Math.round(Math.max(1, Math.min(100, actPh.mr * 100)));
+    const sNote = activeEv.satb[0] + singCurTranspose;
+    if (sNote >= 72) expr = 7; // EXPR_LOVE on soaring high notes!
+    else expr = 1; // EXPR_HAPPY
+
+    const satbStr = activeEv.satb.map(n => midiName(n + singCurTranspose)).join(' · ');
+    $('singLineText').textContent = activeEv.line + (activeEv.lyr ? `  [${activeEv.lyr}]` : '');
+    $('singSubInfo').textContent = `SATB: ${satbStr} · Ph: ${actPh.p} · Open ${mouthOpen}%`;
+
+    // Update StackChan speech bubble when lyric line changes
+    if (isConnected() && activeEv.line !== singLastLine) {
+      singLastLine = activeEv.line;
+      const enc = new TextEncoder().encode(activeEv.line.slice(0, 29));
+      const spPkt = new Uint8Array(2 + enc.length);
+      spPkt[0] = 0x09; spPkt[1] = enc.length;
+      spPkt.set(enc, 2);
+      sendOut(spPkt);
+    }
+  }
+
+  // Send 20 Hz phoneme viseme lip-sync to StackChan
+  if (isConnected() && (now - singLastExprMs >= 50)) {
+    singLastExprMs = now;
+    const gx = Math.round(Math.sin(curBeat * 0.785) * 35);
+    const gy = activeEv && activeEv.satb[0] >= 72 ? -25 : 0;
+    sendOut(new Uint8Array([0x04, expr, mouthOpen, gx & 0xFF, gy & 0xFF, mouthRound]));
+  }
+
+  // Gentle musical head sway across measures
+  if (isConnected() && $('chkSingSway').checked && (now - singLastSwayMs >= 160)) {
+    singLastSwayMs = now;
+    const yaw = Math.round(Math.sin(curBeat * Math.PI * 0.25) * 210); // gentle +-21 deg musical sway
+    const pitchBoost = (activeEv && activeEv.satb[0] >= 72) ? 95 : 0;
+    const pitch = Math.round(235 + Math.sin(curBeat * Math.PI * 0.5) * 32 + pitchBoost);
+    const hPkt = new Uint8Array(7);
+    hPkt[0] = 0x01;
+    setI16(hPkt, 1, yaw);
+    setI16(hPkt, 3, pitch);
+    setU16(hPkt, 5, 320);
+    sendOut(hPkt);
+  }
+
+  // Festive New Year's gold / champagne / cyan LED glow pulsing with the melody
+  if (isConnected() && $('chkSingLeds').checked && (now - singLastLedMs >= 180)) {
+    singLastLedMs = now;
+    const bar = Math.floor(curBeat / 4) % 4;
+    const glow = 0.55 + 0.45 * (mouthOpen / 100.0);
+    const cols = [[255, 195, 50], [255, 225, 140], [90, 215, 255], [255, 145, 195]];
+    const c = cols[bar];
+    sendOut(new Uint8Array([0x05, Math.round(c[0] * glow), Math.round(c[1] * glow), Math.round(c[2] * glow), 0]));
+  }
+
+  singRafId = requestAnimationFrame(singAnimLoop);
+}
+
+function stopSingAlong(notifyDevice = true) {
+  singRunning = false;
+  if (singRafId) { cancelAnimationFrame(singRafId); singRafId = null; }
+  if (singBleTimer) { clearInterval(singBleTimer); singBleTimer = null; }
+  if (singAudioSrc) { try { singAudioSrc.stop(); } catch (_) {} singAudioSrc = null; }
+  bleCallAudioQueue = [];
+
+  const btn = $('btnSingPlay');
+  if (btn) {
+    btn.textContent = '🎶 Sing Auld Lang Syne!';
+    btn.style.background = 'linear-gradient(135deg,#ffd166,#ff9f1c)';
+    btn.style.color = '#090d16';
+  }
+  if ($('singProgressBar')) $('singProgressBar').style.width = '0%';
+  if ($('singStatus')) $('singStatus').textContent = 'Ready';
+
+  if (notifyDevice && isConnected()) {
+    sendOut(new Uint8Array([0x14, 0, 85, 0])); // Exit sing mode cleanly
+    sendOut(new Uint8Array([0x04, 1, 0, 0, 0, 45])); // Happy closed mouth
+    sendOut(new Uint8Array([0x09, 0])); // Clear speech bubble
   }
 }
 </script>

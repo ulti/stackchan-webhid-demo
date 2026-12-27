@@ -176,7 +176,24 @@ static volatile float sAudioLevel = 0.0f;
 static volatile uint32_t sLastAudioMs = 0;
 static volatile bool sAudioStreaming = false;
 static float sManualMouthOpen = 0.0f;
+static float sManualMouthRound = 0.45f;
 static uint8_t sBeepVolPct = 45; // Half default beep volume (0..100%)
+
+// BLE 16 kHz IMA-ADPCM Singing / Music Speaker Stream ('M','U', 401 samples = 25.06 ms -> 207 B)
+static constexpr uint8_t  kBleMusicMagic0       = 0x4D; // 'M'
+static constexpr uint8_t  kBleMusicMagic1       = 0x55; // 'U'
+static constexpr uint32_t kBleMusicSampleRate   = 16000;
+static constexpr size_t   kBleMusicPayloadBytes = 200;
+static constexpr size_t   kBleMusicSamples      = 401;
+static constexpr size_t   kBleMusicPacketBytes  = ImaAdpcmEncoder::kHeaderBytes + kBleMusicPayloadBytes; // 207 B
+static constexpr size_t   kBleMusicRingSlots    = 20;   // ~500 ms jitter cushion in PSRAM
+static int16_t*           sBleMusicRing = nullptr;
+static volatile uint32_t  sBleMusicWriteSlot = 0;
+static volatile uint32_t  sBleMusicReadSlot  = 0;
+static volatile bool      sBleSingMode = false;
+static volatile uint32_t  sLastBleMusicMs = 0;
+static uint8_t            sBleSingVolPct = 85;
+static bool               sSingSparkle = false;
 
 static void switchToSpeaker() {
     if (sSpkActive) return;
@@ -193,7 +210,8 @@ static void switchToSpeaker() {
     M5.Speaker.config(spkCfg);
     if (M5.Speaker.begin()) {
         M5.Speaker.setVolume(210);
-        M5.Speaker.setChannelVolume(0, 255); // USB Speaker audio at full channel gain
+        uint8_t ch0Vol = sBleSingMode ? static_cast<uint8_t>((sBleSingVolPct * 255) / 100) : 255;
+        M5.Speaker.setChannelVolume(0, ch0Vol); // USB / BLE Sing Speaker audio
         M5.Speaker.setChannelVolume(1, static_cast<uint8_t>((sBeepVolPct * 255) / 100)); // Beeps/chimes
         sSpkActive = true;
     }
@@ -302,15 +320,20 @@ static void manageAudioModeCore1(uint32_t now) {
     DesiredMode want = WANT_MIC;
     if (sBleOta.active() || sScreenMode == 4 || sScreenMode == 5) {
         sBleAudioStream = false;
+        sBleSingMode = false;
         want = WANT_OFF;
     } else {
         if (!sBleSerial.isConnected()) {
             sBleAudioStream = false;
+            sBleSingMode = false;
         }
         uint8_t pref = sAudioSrcPref;
         bool usbAudioRecent = (sLastAudioMs != 0) && ((now - sLastAudioMs) < 1500);
+        bool bleMusicRecent = sBleSingMode || ((sLastBleMusicMs != 0) && ((now - sLastBleMusicMs) < 1500));
         bool spkHeld = (sSpkHoldUntilMs != 0) && (static_cast<int32_t>(sSpkHoldUntilMs - now) > 0);
-        if (sBleAudioStream) {
+        if (bleMusicRecent) {
+            want = WANT_SPK;
+        } else if (sBleAudioStream) {
             want = WANT_MIC;
         } else if (pref == AUDIO_SRC_SPEAKER) {
             want = WANT_SPK;
@@ -355,6 +378,18 @@ static void audioFeedTask(void* param) {
         if (sSpkActive) {
             bool fed = false;
             if (sI2sMutex && xSemaphoreTake(sI2sMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+                // Feed BLE 16 kHz IMA-ADPCM singing/music chunks if queued
+                while (sSpkActive && !sAudioSwitchReq && sBleMusicRing && sBleMusicReadSlot != sBleMusicWriteSlot && M5.Speaker.isPlaying(0) < 3) {
+                    uint32_t rIdx = sBleMusicReadSlot % kBleMusicRingSlots;
+                    const int16_t* slotPtr = sBleMusicRing + rIdx * kBleMusicSamples;
+                    if (M5.Speaker.playRaw(slotPtr, kBleMusicSamples, kBleMusicSampleRate, false, 1, 0, false)) {
+                        sBleMusicReadSlot = sBleMusicReadSlot + 1;
+                        fed = true;
+                    } else {
+                        break;
+                    }
+                }
+                // Feed USB Audio 48 kHz PCM chunks if queued
                 while (sSpkActive && !sAudioSwitchReq && sPcmReadSlot != sPcmWriteSlot && M5.Speaker.isPlaying(0) < 2) {
                     uint32_t rIdx = sPcmReadSlot % kPcmRingSlots;
                     if (M5.Speaker.playRaw(sPcmRing[rIdx], kPcmChunkSamples, 48000, false, 1, 0, false)) {
@@ -780,6 +815,8 @@ static void handleHidPacket(const OutPacket& pkt) {
             sFace.mouthOpen = sManualMouthOpen;
             sFace.gazeX = constrain(static_cast<int8_t>(d[3]), -100, 100) / 100.0f;
             sFace.gazeY = constrain(static_cast<int8_t>(d[4]), -100, 100) / 100.0f;
+            sManualMouthRound = (d[5] > 0) ? (constrain(d[5], 1, 100) / 100.0f) : 0.45f;
+            sFace.mouthRound = sManualMouthRound;
             sMoodRevertMs = 0; // Manual expression sticks
             break;
         }
@@ -981,6 +1018,34 @@ static void handleHidPacket(const OutPacket& pkt) {
             uint8_t flags = d[6];
             sLedEffect = ledsOn ? LED_SOLID : LED_OFF;
             sVideoCall.configure(camOn, micOn, spkV, ledsOn, qual, flags);
+            break;
+        }
+        case CMD_SET_SING_MODE: {
+            bool en = (d[1] != 0);
+            uint8_t vol = (d[2] > 0) ? constrain(d[2], 0, 100) : sBleSingVolPct;
+            bool sparkle = (d[3] != 0);
+            sBleSingMode = en;
+            sBleSingVolPct = vol;
+            sSingSparkle = en && sparkle;
+            sFace.singingSparkle = sSingSparkle;
+            if (en) {
+                sBleAudioStream = false;
+                sLastBleMusicMs = now;
+                sBleMusicReadSlot = sBleMusicWriteSlot;
+                if (sScreenMode == 4) sSecCam.setActive(false);
+                if (sScreenMode == 5) sVideoCall.setActive(false);
+                if (sScreenMode != 0 && sScreenMode != 2) sScreenMode = 0; // Show singing face!
+            } else {
+                sFace.mouthOpen = 0.0f;
+                sManualMouthOpen = 0.0f;
+                sBleMusicReadSlot = sBleMusicWriteSlot;
+            }
+            if (sI2sMutex && xSemaphoreTake(sI2sMutex, 0) == pdTRUE) {
+                if (sSpkActive) {
+                    M5.Speaker.setChannelVolume(0, static_cast<uint8_t>((sBleSingVolPct * 255) / 100));
+                }
+                xSemaphoreGive(sI2sMutex);
+            }
             break;
         }
         case CMD_JOY_VEL: {
@@ -1262,9 +1327,9 @@ static void sendHidTelemetry(uint32_t now) {
         }
     }
 
-    // Also stream over BLE NUS serial at ~10 Hz when a BLE client is connected (paused during BLE OTA / BLE mic audio / live BLE camera / Video Call)
+    // Also stream over BLE NUS serial at ~10 Hz when a BLE client is connected (paused during BLE OTA / BLE mic audio / live BLE camera / Video Call / Sing-Along)
     static uint32_t lastBleTxMs = 0;
-    bool bleCamBusy = (sScreenMode == 4 && sSecCam.isCamRunning()) || (sScreenMode == 5);
+    bool bleCamBusy = (sScreenMode == 4 && sSecCam.isCamRunning()) || (sScreenMode == 5) || sBleSingMode;
     if (!sBleOta.active() && !sBleAudioStream && !bleCamBusy && sBleSerial.isConnected() && (now - lastBleTxMs >= 100)) {
         lastBleTxMs = now;
         uint8_t frame[1 + kPayloadSize];
@@ -1274,12 +1339,31 @@ static void sendHidTelemetry(uint32_t now) {
     }
 }
 
+static void onBleMusicAudioPacket(const uint8_t* pkt207, uint32_t now) {
+    if (!sBleMusicRing) {
+        sBleMusicRing = static_cast<int16_t*>(ps_malloc(kBleMusicRingSlots * kBleMusicSamples * sizeof(int16_t)));
+        if (!sBleMusicRing) return;
+    }
+    uint32_t w = sBleMusicWriteSlot;
+    uint32_t r = sBleMusicReadSlot;
+    // Keep ring bounded (~350 ms max cushion) so lip-sync stays tightly locked
+    if ((w - r) >= (kBleMusicRingSlots - 2)) {
+        sBleMusicReadSlot = w - (kBleMusicRingSlots - 4);
+    }
+    int16_t* dst = sBleMusicRing + (w % kBleMusicRingSlots) * kBleMusicSamples;
+    ImaAdpcmEncoder::decodePacket(pkt207, kBleMusicPayloadBytes, dst);
+    sBleMusicWriteSlot = w + 1;
+    sLastBleMusicMs = now;
+}
+
 static void pollBleSerial(uint32_t now) {
     enum BleRxMode : uint8_t {
         RX_IDLE = 0,
         RX_CTRL,
         RX_CALL_AUD_M1,
         RX_CALL_AUD_BODY,
+        RX_MUS_AUD_M1,
+        RX_MUS_AUD_BODY,
         RX_PH_VID_M1,
         RX_PH_VID_HDR,
         RX_PH_VID_DATA
@@ -1288,6 +1372,7 @@ static void pollBleSerial(uint32_t now) {
     static uint32_t  rxLastMs = 0;
     static uint8_t   rxCtrlBuf[1 + kPayloadSize];
     static uint8_t   rxCallAudBuf[VideoCallController::kAudioPacketBytes];
+    static uint8_t   rxMusAudBuf[kBleMusicPacketBytes];
     static uint8_t   rxVidHdr[9];
     static uint8_t   rxVidData[244];
     static uint16_t  rxVidTotal = 0;
@@ -1321,6 +1406,10 @@ static void pollBleSerial(uint32_t now) {
                     rxCallAudBuf[0] = byteVal;
                     rxPos = 1;
                     rxMode = RX_CALL_AUD_M1;
+                } else if (byteVal == kBleMusicMagic0) {
+                    rxMusAudBuf[0] = byteVal;
+                    rxPos = 1;
+                    rxMode = RX_MUS_AUD_M1;
                 } else if (byteVal == VideoCallController::kInVidMagic0) {
                     rxVidHdr[0] = byteVal;
                     rxPos = 1;
@@ -1356,6 +1445,26 @@ static void pollBleSerial(uint32_t now) {
                 rxCallAudBuf[rxPos++] = byteVal;
                 if (rxPos == sizeof(rxCallAudBuf)) {
                     sVideoCall.onRxAudioPacket(rxCallAudBuf);
+                    rxPos = 0;
+                    rxMode = RX_IDLE;
+                }
+                break;
+
+            case RX_MUS_AUD_M1:
+                if (byteVal == kBleMusicMagic1) {
+                    rxMusAudBuf[1] = byteVal;
+                    rxPos = 2;
+                    rxMode = RX_MUS_AUD_BODY;
+                } else {
+                    rxMode = RX_IDLE;
+                    rxPos = 0;
+                }
+                break;
+
+            case RX_MUS_AUD_BODY:
+                rxMusAudBuf[rxPos++] = byteVal;
+                if (rxPos == sizeof(rxMusAudBuf)) {
+                    onBleMusicAudioPacket(rxMusAudBuf, now);
                     rxPos = 0;
                     rxMode = RX_IDLE;
                 }
@@ -1493,7 +1602,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan Call v0.6.1", 3000);
+    setSpeech("Happy NYE! v0.7.0", 3000);
 }
 
 void loop() {
@@ -1600,13 +1709,19 @@ void loop() {
                                      sBleSerial.isConnected(), (bool)USB,
                                      sMicActive, sBleAudioStream, sMicPeakLive, sMicFrameCount, now);
         } else {
-            // Live lip-sync when USB Audio is actively streaming
-            if (now - sLastAudioMs < 180) {
+            // Live lip-sync: manual/viseme singing takes priority over USB audio envelope
+            if (sBleSingMode) {
+                sFace.mouthOpen = sManualMouthOpen;
+                sFace.mouthRound = sManualMouthRound;
+            } else if (now - sLastAudioMs < 180) {
                 sFace.mouthOpen = sAudioLevel;
+                sFace.mouthRound = 0.45f;
             } else {
                 sAudioLevel *= 0.7f;
                 sFace.mouthOpen = (sAudioLevel > 0.03f) ? sAudioLevel : sManualMouthOpen;
+                sFace.mouthRound = sManualMouthRound;
             }
+            sFace.singingSparkle = sSingSparkle;
             sFace.hidConnected = (bool)USB || sBleSerial.isConnected();
             sFace.usbBeginOk = sUsbBeginOk;
             sFace.hidDescReq = sDescRequested;
