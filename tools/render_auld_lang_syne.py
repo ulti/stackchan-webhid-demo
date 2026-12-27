@@ -71,10 +71,10 @@ SCORE_EVENTS = [
      [("AE", 0.66), ("N", 0.20), ("D", 0.14)]),
 
     # Bar 3 (Beats 9..13): F -> Dm
-    ("ne-",     "neh",     "And never brought to mind?",
+    ("ne-",     "ne_short", "And never brought to mind?",
      [(1.5, [65, 60, 57, 53])],
      [("N", 0.18), ("EH", 0.82)]),
-    ("-ver",    "ver",     "And never brought to mind?",
+    ("-ver",    "ver_er",   "And never brought to mind?",
      [(0.5, [65, 60, 57, 53])],
      [("V", 0.22), ("ER", 0.78)]),
     ("brought", "brought", "And never brought to mind?",
@@ -245,6 +245,13 @@ def midi_to_hz(m):
     return 440.0 * (2.0 ** ((m - 69.0) / 12.0))
 
 
+# Explicit Microsoft UPS phoneme overrides so SAPI never misreads partial syllables
+SAPI_UPS_OVERRIDES = {
+    "ne_short": "N S1 EH",  # short 'e' as in "never" / "ever" (not "nay"!)
+    "ver_er":   "V ER",     # "-ver" as in "never"
+}
+
+
 def render_sapi_syllables():
     """Render every unique spoken syllable via Windows SAPI (Zira Female + David Male) at 16 kHz mono."""
     SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
@@ -263,7 +270,12 @@ def render_sapi_syllables():
             wav_path = SCRATCH_DIR / f"{voice_key}_{w}.wav"
             if not wav_path.exists():
                 ps_lines.append(f"$s.SetOutputToWaveFile('{wav_path}', $fmt)")
-                ps_lines.append(f"$s.Speak('{w}')")
+                if w in SAPI_UPS_OVERRIDES:
+                    ups = SAPI_UPS_OVERRIDES[w]
+                    ssml = f'<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-US"><phoneme alphabet="x-microsoft-ups" ph="{ups}">{w}</phoneme></speak>'
+                    ps_lines.append(f"$s.SpeakSsml('{ssml}')")
+                else:
+                    ps_lines.append(f"$s.Speak('{w}')")
         ps_lines.append("$s.SetOutputToNull()")
         ps_lines.append("$s.Dispose()")
 
