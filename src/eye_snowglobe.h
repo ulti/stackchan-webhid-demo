@@ -75,6 +75,8 @@ public:
         if (_pipBuf) {
             memset(_pipBuf, 0, kPipW * kPipH * sizeof(uint16_t));
         }
+        _flakes = static_cast<Flake3D*>(ps_calloc(kNumFlakes, sizeof(Flake3D)));
+        _drawList = static_cast<DrawItem*>(ps_calloc(kMaxDrawItems, sizeof(DrawItem)));
         initSceneData();
     }
 
@@ -194,6 +196,7 @@ public:
             }
         } else {
             _camRunning = false;
+            _diagCode = DIAG_CAM_ERR;
             M5.In_I2C.begin();
             delay(10);
         }
@@ -313,6 +316,7 @@ private:
         DIAG_MSR_FAIL = 4,
         DIAG_MNP_FAIL = 5,
         DIAG_NO_FB = 6,
+        DIAG_CAM_ERR = 7,
     };
     volatile DiagCode _diagCode = DIAG_INIT;
     volatile bool     _pipHasFrame = false;
@@ -345,9 +349,10 @@ private:
     uint32_t        _lastFrameMs = 0;
     uint32_t        _rng = 0x5A0B2026u;
 
-    Flake3D         _flakes[kNumFlakes] = {};
+    static constexpr int kMaxDrawItems = 360;
+    Flake3D*        _flakes = nullptr;
     Light3D         _lights[kNumLights] = {};
-    DrawItem        _drawList[360] = {};
+    DrawItem*       _drawList = nullptr;
     int             _drawCount = 0;
 
     inline uint32_t nextRand() {
@@ -714,8 +719,10 @@ private:
     void initSceneData() {
         _rng = 0x5A0B2026u;
         // Initialize 140 3D snowflakes uniformly inside the spherical glass dome
-        for (int i = 0; i < kNumFlakes; ++i) {
-            respawnFlakeInsideDome(i, true);
+        if (_flakes) {
+            for (int i = 0; i < kNumFlakes; ++i) {
+                respawnFlakeInsideDome(i, true);
+            }
         }
 
         // Initialize 24 3D fairy lights spiraled around the 3D pine tree
@@ -812,6 +819,7 @@ private:
     void updateSnowPhysics3D(float ax, float ay, float az,
                              float gx, float gy, float gz,
                              float dtSec, uint32_t nowMs) {
+        if (!_flakes) return;
         // CoreS3/StackChan IMU axes -> 3D world axes (+X right, +Y up, +Z toward viewer):
         // Upright at rest: ay ≈ +1g (pointing up in BMI270 screen frame), so gravity pulls in -Y.
         float wx = -ax;
@@ -1197,6 +1205,7 @@ private:
 
     void buildSnowGlobeGeometry(uint32_t nowMs) {
         _drawCount = 0;
+        if (!_drawList || !_flakes) return;
 
         // --------------------------------------------------------------------
         // 1. 3D Wooden Pedestal Base (10-sided tapered mahogany cylinder + gold trim)
@@ -1556,16 +1565,18 @@ private:
                     s.fillCircle(rx, ry, 2, s.color565(56, 255, 110));
                 }
             }
-            const char* diagStr = "SCANNING";
+            char diagBuf[24] = "SCANNING";
             switch (_diagCode) {
-                case DIAG_INIT:      diagStr = "INIT...";  break;
-                case DIAG_LOADING:   diagStr = "LOAD AI";  break;
-                case DIAG_TASK_FAIL: diagStr = "TASK ERR"; break;
-                case DIAG_MSR_FAIL:  diagStr = "MSR ERR";  break;
-                case DIAG_MNP_FAIL:  diagStr = "MNP ERR";  break;
-                case DIAG_NO_FB:     diagStr = "NO FRAME"; break;
-                case DIAG_RUNNING:   diagStr = _faceLockedUi ? "LOCKED" : "SCANNING"; break;
+                case DIAG_INIT:      snprintf(diagBuf, sizeof(diagBuf), "INIT A:%d", _hwDirty ? 1 : 0); break;
+                case DIAG_LOADING:   snprintf(diagBuf, sizeof(diagBuf), "LOAD AI"); break;
+                case DIAG_TASK_FAIL: snprintf(diagBuf, sizeof(diagBuf), "TASK ERR"); break;
+                case DIAG_MSR_FAIL:  snprintf(diagBuf, sizeof(diagBuf), "MSR ERR"); break;
+                case DIAG_MNP_FAIL:  snprintf(diagBuf, sizeof(diagBuf), "MNP ERR"); break;
+                case DIAG_NO_FB:     snprintf(diagBuf, sizeof(diagBuf), "NO FRAME"); break;
+                case DIAG_CAM_ERR:   snprintf(diagBuf, sizeof(diagBuf), "CAM 0x%X", static_cast<unsigned>(_lastInitErr & 0xFFFF)); break;
+                case DIAG_RUNNING:   snprintf(diagBuf, sizeof(diagBuf), "%s", _faceLockedUi ? "LOCKED" : "SCANNING"); break;
             }
+            size_t dmaMaxKb = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) / 1024;
             s.setTextSize(1);
             s.setTextColor(s.color565(190, 235, 255));
             s.setCursor(px + kPipW + 6, py + 4);
@@ -1573,9 +1584,9 @@ private:
             s.setCursor(px + kPipW + 6, py + 16);
             s.printf("Z:%.1f %.0fHz", _eyeZ, _trackHz);
             s.setCursor(px + kPipW + 6, py + 28);
-            s.printf("F:%lu C:%u", static_cast<unsigned long>(_camFrames), static_cast<unsigned>(_lastCandCount));
+            s.printf("F:%lu C:%u D:%uK", static_cast<unsigned long>(_camFrames), static_cast<unsigned>(_lastCandCount), static_cast<unsigned>(dmaMaxKb));
             s.setCursor(px + kPipW + 6, py + 40);
-            s.print(diagStr);
+            s.print(diagBuf);
         }
 
         // 5. Minimal HUD: eye-lock status dot top-left + FPS top-right

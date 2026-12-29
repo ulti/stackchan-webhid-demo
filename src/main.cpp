@@ -171,8 +171,8 @@ static size_t            sBleAudioFifoLen = 0;
 static uint16_t          sBleAudioSeq = 0;
 
 static constexpr size_t kPcmChunkSamples = 512; // ~10.67 ms @ 48 kHz
-static constexpr size_t kPcmRingSlots    = 16;  // ~170 ms ring buffer
-static int16_t sPcmRing[kPcmRingSlots][kPcmChunkSamples];
+static constexpr size_t kPcmRingSlots    = 16;  // ~170 ms ring buffer (allocated in PSRAM to keep internal DMA RAM free!)
+static int16_t* sPcmRing = nullptr;
 static volatile uint32_t sPcmWriteSlot = 0;
 static volatile uint32_t sPcmReadSlot  = 0;
 static size_t sPcmFillPos = 0;
@@ -278,7 +278,10 @@ static void onUsbAudioData(void* data, uint16_t len) {
 
         uint32_t wIdx = sPcmWriteSlot % kPcmRingSlots;
         int16_t mono16 = static_cast<int16_t>(mono);
-        sPcmRing[wIdx][sPcmFillPos++] = mono16;
+        if (sPcmRing) {
+            sPcmRing[wIdx * kPcmChunkSamples + sPcmFillPos] = mono16;
+        }
+        sPcmFillPos++;
         if (feedSpecFromUsb) {
             sSpectrum.pushSample48k(mono16);
             sLufs.pushSample48k(mono16);
@@ -395,9 +398,9 @@ static void audioFeedTask(void* param) {
                     }
                 }
                 // Feed USB Audio 48 kHz PCM chunks if queued
-                while (sSpkActive && !sAudioSwitchReq && sPcmReadSlot != sPcmWriteSlot && M5.Speaker.isPlaying(0) < 2) {
+                while (sSpkActive && !sAudioSwitchReq && sPcmRing && sPcmReadSlot != sPcmWriteSlot && M5.Speaker.isPlaying(0) < 2) {
                     uint32_t rIdx = sPcmReadSlot % kPcmRingSlots;
-                    if (M5.Speaker.playRaw(sPcmRing[rIdx], kPcmChunkSamples, 48000, false, 1, 0, false)) {
+                    if (M5.Speaker.playRaw(sPcmRing + rIdx * kPcmChunkSamples, kPcmChunkSamples, 48000, false, 1, 0, false)) {
                         sPcmReadSlot = sPcmReadSlot + 1;
                         fed = true;
                     } else {
@@ -1715,6 +1718,7 @@ static void pollVendorUsb() {
 void setup() {
     sOutQueue = xQueueCreate(16, sizeof(OutPacket));
     sI2sMutex = xSemaphoreCreateMutex();
+    sPcmRing  = static_cast<int16_t*>(ps_calloc(kPcmRingSlots * kPcmChunkSamples, sizeof(int16_t)));
 
     M5StackChan.begin();
     // Ensure USB-C port is in Device mode (do NOT drive 5V OTG boost onto USB VBUS!)
@@ -1772,7 +1776,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan v0.9.1", 3000);
+    setSpeech("StackChan v0.9.2", 3000);
 }
 
 void loop() {
