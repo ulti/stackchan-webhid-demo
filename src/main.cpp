@@ -759,34 +759,35 @@ static void updateManualPosePress(uint32_t now) {
 static void updateJoystick(uint32_t now) {
     if (!sJoyActive) return;
 
-    // Safety deadman: stop immediately if joystick heartbeat times out (e.g. dropped BLE packet)
-    if (now - sJoyLastCmdMs > 380) {
+    // Safety deadman: stop cleanly if joystick heartbeat times out (750 ms tolerates BLE JPEG/AI bursts)
+    if (now - sJoyLastCmdMs > 750) {
         sJoyActive = false;
         sJoyVx = 0;
         sJoyVy = 0;
         M5StackChan.Motion.move(static_cast<int16_t>(lroundf(sJoyYaw)),
-                                static_cast<int16_t>(lroundf(sJoyPitch)), 960);
+                                static_cast<int16_t>(lroundf(sJoyPitch)), 780);
         sPoseMoveQuietUntilMs = now + 600;
         return;
     }
 
-    if (now - sJoyLastTickMs < 20) return;
+    // Pace at 40 ms (25 Hz) matching Absolute mode's proven cadence — avoids fighting M5StackChan's 50 Hz spring!
+    if (now - sJoyLastTickMs < 40) return;
     float dt = static_cast<float>(now - sJoyLastTickMs) * 0.001f;
-    if (dt > 0.06f) dt = 0.06f;
+    if (dt > 0.12f) dt = 0.12f;
     sJoyLastTickMs = now;
 
-    // Consistent, lag-free linear velocity:
-    //   Horizontal: ~68 deg/s -> ~3.0s full left-to-right sweep
-    //   Vertical:   ~56 deg/s -> ~1.5s full bottom-to-top sweep
-    // Uses high spring stiffness (speed=960) so the servo tracks instantly without rubber-band lag!
+    // Crisp linear velocity with gentle 1-tick look-ahead so spring glides smoothly with zero lag or stutter
     float yawRate   = (static_cast<float>(sJoyVx) * 0.01f) * 680.0f;
     float pitchRate = (static_cast<float>(sJoyVy) * 0.01f) * 560.0f;
 
     sJoyYaw   = constrain(sJoyYaw + yawRate * dt, -1280.0f, 1280.0f);
     sJoyPitch = constrain(sJoyPitch + pitchRate * dt, 50.0f, 850.0f);
 
-    M5StackChan.Motion.move(static_cast<int16_t>(lroundf(sJoyYaw)),
-                            static_cast<int16_t>(lroundf(sJoyPitch)), 960);
+    float targetYaw   = constrain(sJoyYaw + yawRate * 0.04f, -1280.0f, 1280.0f);
+    float targetPitch = constrain(sJoyPitch + pitchRate * 0.04f, 50.0f, 850.0f);
+
+    M5StackChan.Motion.move(static_cast<int16_t>(lroundf(targetYaw)),
+                            static_cast<int16_t>(lroundf(targetPitch)), 780);
 }
 
 static void hsvToRgb(uint8_t h, uint8_t s, uint8_t v, uint8_t& r, uint8_t& g, uint8_t& b) {
@@ -1176,23 +1177,29 @@ static void handleHidPacket(const OutPacket& pkt) {
                     sJoyVy = 0;
                     sPoseMoveQuietUntilMs = now + 600;
                     M5StackChan.Motion.move(static_cast<int16_t>(lroundf(sJoyYaw)),
-                                            static_cast<int16_t>(lroundf(sJoyPitch)), 960);
+                                            static_cast<int16_t>(lroundf(sJoyPitch)), 780);
                 }
             } else {
-                if (!sJoyActive) {
-                    sJoyYaw   = constrain(static_cast<float>(M5StackChan.Motion.getCurrentXAngle()), -1280.0f, 1280.0f);
-                    sJoyPitch = constrain(static_cast<float>(M5StackChan.Motion.getCurrentYAngle()), 50.0f, 850.0f);
-                    // Sync spring start to actual physical angle once so manual posing never causes a snap!
-                    M5StackChan.Motion.setAutoAngleSyncEnabled(true);
-                    M5StackChan.Motion.move(static_cast<int16_t>(lroundf(sJoyYaw)),
-                                            static_cast<int16_t>(lroundf(sJoyPitch)), 960);
-                    M5StackChan.Motion.setAutoAngleSyncEnabled(false);
+                bool starting = !sJoyActive;
+                if (starting) {
+                    auto ang = M5StackChan.Motion.getCurrentAngles();
+                    sJoyYaw   = constrain(static_cast<float>(ang.x), -1280.0f, 1280.0f);
+                    sJoyPitch = constrain(static_cast<float>(ang.y), 50.0f, 850.0f);
                     sJoyLastTickMs = now;
                 }
                 sJoyVx = vx;
                 sJoyVy = vy;
                 sJoyLastCmdMs = now;
                 sJoyActive = true;
+                if (starting) {
+                    // Kick off movement immediately without teleporting/resetting the spring state!
+                    float yawRate   = (static_cast<float>(vx) * 0.01f) * 680.0f;
+                    float pitchRate = (static_cast<float>(vy) * 0.01f) * 560.0f;
+                    sJoyYaw   = constrain(sJoyYaw + yawRate * 0.04f, -1280.0f, 1280.0f);
+                    sJoyPitch = constrain(sJoyPitch + pitchRate * 0.04f, 50.0f, 850.0f);
+                    M5StackChan.Motion.move(static_cast<int16_t>(lroundf(sJoyYaw)),
+                                            static_cast<int16_t>(lroundf(sJoyPitch)), 780);
+                }
             }
             break;
         }
@@ -1210,6 +1217,20 @@ static void handleHidPacket(const OutPacket& pkt) {
             sEyeGlobe.configure(showPip, flipX, gain, expM);
             if (shakeNow) {
                 sEyeGlobe.triggerShake(1.15f);
+            }
+            break;
+        }
+        case CMD_SET_GLOBE_CAL: {
+            uint8_t action = d[1];
+            if (action == 1) {
+                sEyeGlobe.calibrateCenterNow();
+            } else if (action == 2) {
+                sEyeGlobe.resetCalibration();
+            } else {
+                float offX = static_cast<float>(read_i16(d + 2)) * 0.01f;
+                float offY = static_cast<float>(read_i16(d + 4)) * 0.01f;
+                uint8_t fovPct = (d[6] >= 60 && d[6] <= 160) ? d[6] : 100;
+                sEyeGlobe.setCalibration(offX, offY, fovPct);
             }
             break;
         }
@@ -1787,7 +1808,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan v0.9.11", 3000);
+    setSpeech("StackChan v0.9.12", 3000);
 }
 
 void loop() {

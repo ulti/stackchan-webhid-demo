@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Arduino.h>
+#include <Preferences.h>
 #include <M5StackChan.h>
 #include <M5GFX.h>
 #include <esp_camera.h>
@@ -443,6 +444,7 @@ public:
         }
         _flakes = static_cast<Flake3D*>(ps_calloc(kNumFlakes, sizeof(Flake3D)));
         _drawList = static_cast<DrawItem*>(ps_calloc(kMaxDrawItems, sizeof(DrawItem)));
+        loadCalibrationFromNvs();
         initSceneData();
     }
 
@@ -503,6 +505,45 @@ public:
         if (newExp != _expMode) {
             _expMode = newExp;
             if (_active) _hwDirty = true;
+        }
+    }
+
+    // Calibrate camera offset relative to screen center (in screen-half-height units; CoreS3 default Y = +1.35 ≈ +20.5 mm)
+    void setCalibration(float offX, float offY, uint8_t fovPct) {
+        _camOffX = constrain(offX, -3.0f, 3.0f);
+        _camOffY = constrain(offY, -2.5f, 3.5f);
+        _camFovPct = constrain(fovPct, 60, 160);
+        saveCalibrationToNvs();
+        _calToastUntilMs = millis() + 1800;
+    }
+
+    void resetCalibration() {
+        _camOffX = kDefaultCamOffX;
+        _camOffY = kDefaultCamOffY;
+        _camFovPct = 100;
+        saveCalibrationToNvs();
+        _calToastUntilMs = millis() + 1800;
+    }
+
+    // Auto-calibrate while viewer sits straight in front of screen center: zeroes current camera eye offset!
+    void calibrateCenterNow() {
+        EyeSample s;
+        portENTER_CRITICAL(&_eyeMux);
+        s = _latestEye;
+        portEXIT_CRITICAL(&_eyeMux);
+        if (s.valid || (millis() - _lastLockMs < 1500)) {
+            _camOffX = constrain(-s.camEx, -3.0f, 3.0f);
+            _camOffY = constrain(-s.camEy, -2.5f, 3.5f);
+            saveCalibrationToNvs();
+            // Reset world eye cleanly to dead-center straight ahead at current servo pose
+            constexpr float kDeg10ToRad = 3.14159265f / 1800.0f;
+            float yRad = static_cast<float>(_servoYawTenths) * kDeg10ToRad;
+            float pRad = static_cast<float>(_servoPitchTenths) * kDeg10ToRad;
+            _worldEyeBase = headToBase({0.0f, 0.0f, s.rawEz > 5.0f ? s.rawEz : 24.0f}, yRad, pRad);
+            _hasWorldEye = true;
+            _calToastUntilMs = millis() + 2000;
+        } else {
+            _calToastUntilMs = millis() + 1500;
         }
     }
 
@@ -617,9 +658,11 @@ private:
     struct EyeSample {
         bool     valid = false;
         uint32_t stampMs = 0;
-        float    rawEx = 0.0f;   // Screen half-height units (+X = viewer right)
-        float    rawEy = 0.0f;   // Screen half-height units (+Y = viewer up)
-        float    rawEz = 26.0f;  // Screen half-height units (+Z = distance from screen)
+        float    camEx = 0.0f;   // Raw camera-frame X before screen offset (for 1-tap auto-calibration)
+        float    camEy = 0.0f;   // Raw camera-frame Y before screen offset
+        float    rawEx = 0.0f;   // Screen-center frame (+X = viewer right, half-height units)
+        float    rawEy = 0.0f;   // Screen-center frame (+Y = viewer up, half-height units)
+        float    rawEz = 26.0f;  // Screen-center frame (+Z = distance from screen)
         int16_t  capYawTenths = 0;     // Servo yaw (0.1 deg) when camera frame was captured
         int16_t  capPitchTenths = 220; // Servo pitch (0.1 deg) when camera frame was captured
         // Debug overlay coordinates in 160x120 camera frame
@@ -696,9 +739,17 @@ private:
 
     volatile bool   _showPip = false;
     volatile bool   _flipX = false;
-    volatile uint8_t _depthGainPct = 130; // 1.30x parallax gain feels extra vivid on a 2" display
+    volatile uint8_t _depthGainPct = 100; // 100% = natural physical window; higher = deeper diorama pop
     uint8_t         _expMode = 0;         // 0=Indoor Bright, 1=Night Boost, 2=Normal
     volatile float  _manualShakePending = 0.0f;
+
+    // Physical camera-to-screen calibration (CoreS3 GC0308 sits ~20.5 mm = +1.35 half-heights above LCD center!)
+    static constexpr float kDefaultCamOffX = 0.0f;
+    static constexpr float kDefaultCamOffY = 1.35f;
+    volatile float   _camOffX = kDefaultCamOffX;
+    volatile float   _camOffY = kDefaultCamOffY;
+    volatile uint8_t _camFovPct = 100;
+    uint32_t         _calToastUntilMs = 0;
 
     enum DiagCode : uint8_t {
         DIAG_INIT = 0,
@@ -762,6 +813,26 @@ private:
     Light3D         _lights[kNumLights] = {};
     DrawItem*       _drawList = nullptr;
     int             _drawCount = 0;
+
+    void loadCalibrationFromNvs() {
+        Preferences prefs;
+        if (prefs.begin("globe_cal", true)) {
+            _camOffX = constrain(prefs.getFloat("offX", kDefaultCamOffX), -3.0f, 3.0f);
+            _camOffY = constrain(prefs.getFloat("offY", kDefaultCamOffY), -2.5f, 3.5f);
+            _camFovPct = constrain(static_cast<int>(prefs.getUChar("fov", 100)), 60, 160);
+            prefs.end();
+        }
+    }
+
+    void saveCalibrationToNvs() {
+        Preferences prefs;
+        if (prefs.begin("globe_cal", false)) {
+            prefs.putFloat("offX", _camOffX);
+            prefs.putFloat("offY", _camOffY);
+            prefs.putUChar("fov", _camFovPct);
+            prefs.end();
+        }
+    }
 
     inline uint32_t nextRand() {
         _rng = _rng * 1664525u + 1013904223u;
@@ -1238,23 +1309,26 @@ private:
                 prevV = eyeV;
                 hasPrev = true;
 
-                // Convert image-space (eyeU, eyeV, ipdPx) -> physical 3D eye coordinates
-                // Screen half-height = 15.3 mm = 1.0 unit; human IPD ≈ 63 mm ≈ 4.12 units
-                // GC0308 @ 160x120: f_px ≈ 172 px, tan(HFOV/2) ≈ 0.466, tan(VFOV/2) ≈ 0.344
+                // Convert image-space (eyeU, eyeV, ipdPx) -> physical 3D eye coordinates in SCREEN-CENTER frame!
+                // M5Stack CoreS3 2.0" LCD: half-height = 15.3 mm = 1.0 unit; human IPD ≈ 63 mm ≈ 4.12 units
+                // GC0308 @ 160x120: calibrated pinhole focal length fPx = 172 * (camFovPct / 100)
+                const float fPx = 172.0f * (static_cast<float>(_camFovPct) * 0.01f);
                 float clampedIpd = (ipdPx < 8.0f) ? 8.0f : ((ipdPx > 95.0f) ? 95.0f : ipdPx);
-                float rawZ = (172.0f * 4.12f) / clampedIpd;
+                float rawZ = (fPx * 4.12f) / clampedIpd;
                 if (rawZ < 10.0f) rawZ = 10.0f;
                 if (rawZ > 56.0f) rawZ = 56.0f;
 
                 // Default GC0308 (hmirror=0): viewer moving RIGHT (screen +X) shifts face LEFT in camera image (u < 80)
                 float xSign = _flipX ? 1.0f : -1.0f;
-                float normX = ((eyeU - 80.0f) / 80.0f) * xSign;
-                float normY = -((eyeV - 60.0f) / 60.0f);
+                float camEx = ((eyeU - 80.0f) / fPx) * rawZ * xSign;
+                float camEy = -((eyeV - 60.0f) / fPx) * rawZ;
 
+                out.camEx = camEx;
+                out.camEy = camEy;
                 out.rawEz = rawZ;
-                out.rawEx = normX * rawZ * 0.466f;
-                // Gentle vertical comfort offset (+0.32) for camera sitting slightly above LCD center
-                out.rawEy = normY * rawZ * 0.344f + 0.32f;
+                // Add calibrated physical camera offset relative to LCD center (CoreS3 top bezel ≈ +1.35 half-heights)
+                out.rawEx = camEx + _camOffX;
+                out.rawEy = camEy + _camOffY;
             }
 
             esp_camera_fb_return(fb);
@@ -1456,10 +1530,14 @@ private:
             float curPitchRad = static_cast<float>(curPitchTenths) * kDeg10ToRad;
             Vec3 eyeScreen = baseToHead(_worldEyeBase, curYawRad, curPitchRad);
 
-            constexpr float kScale = 1.0f / 5.4f;
-            targetX = constrain(eyeScreen.x * kScale * gain, -5.2f, 5.2f);
-            targetY = constrain(eyeScreen.y * kScale * gain, -3.6f, 3.6f);
-            targetZ = constrain(eyeScreen.z * kScale, 1.85f, 8.5f);
+            // UNIFORM angle-preserving scaling of (X, Y, Z) so viewing angle = atan(X/Z) is NEVER distorted!
+            // depthGainPct = 100% -> natural physical window depth; higher -> deeper diorama pop.
+            float safeZ = fmaxf(eyeScreen.z, 2.0f);
+            float virtZ = constrain(safeZ / (3.2f * gain), 2.1f, 11.5f);
+            float uScale = virtZ / safeZ;
+            targetX = constrain(eyeScreen.x * uScale, -6.2f, 6.2f);
+            targetY = constrain(eyeScreen.y * uScale, -4.4f, 4.4f);
+            targetZ = virtZ;
         } else {
             // Gentle idle peek ONLY before the very first eye detection
             float t = nowMs * 0.00075f;
@@ -2301,6 +2379,9 @@ private:
         s.setCursor(18, 8);
         if (!_camRunning) {
             s.printf("CAM ERR 0x%X", static_cast<unsigned>(_lastInitErr & 0xFFFF));
+        } else if (nowMs < _calToastUntilMs) {
+            s.setTextColor(s.color565(90, 255, 160));
+            s.printf("CAL X%+.1f Y%+.1f F%u%%", _camOffX, _camOffY, static_cast<unsigned>(_camFovPct));
         } else if (_faceLockedUi) {
             s.printf("3D EYE %.0fHz", _trackHz);
         } else if (_hasWorldEye) {

@@ -402,7 +402,7 @@
 <div id="remoteShell">
 
 <header>
-  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.7rem;font-weight:700;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 6px">v0.9.11</span></h1>
+  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.7rem;font-weight:700;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 6px">v0.9.12</span></h1>
   <div class="row" style="flex-wrap:nowrap">
     <button id="btnConnectBle" class="primary">Connect BLE</button>
     <button id="btnOpenTools" onclick="toggleToolsDrawer(true)">⚙ Tools</button>
@@ -467,21 +467,30 @@
 
   <!-- Eye-Tracked 3D Snow Globe Deck -->
   <div id="deck-globe" class="deck-pane">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:0.75rem">
-      <span style="color:#4cc9f0;font-weight:700">🔮 Eye-Tracked 3D Snow Globe</span>
-      <span style="color:var(--muted)">Depth <b id="globeDepthVal" style="color:var(--text)">130%</b></span>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;font-size:0.74rem">
+      <span style="color:#4cc9f0;font-weight:700">🔮 Eye-Tracked 3D Globe</span>
+      <span style="color:var(--muted)">Depth <b id="globeDepthVal" style="color:var(--text)">100%</b> · Y <b id="globeCamYVal" style="color:var(--text)">+1.35</b> · FOV <b id="globeFovVal" style="color:var(--text)">100%</b></span>
     </div>
-    <div class="grid-3" style="margin-bottom:6px">
-      <button class="primary" onclick="sendGlobeConfig(true)">❄ Shake!</button>
-      <button id="btnGlobePip" onclick="toggleGlobePip()">👁 Eye PIP: OFF</button>
-      <button id="btnGlobeFlipX" onclick="toggleGlobeFlipX()">⇄ X: Normal</button>
+    <div class="grid-3" style="margin-bottom:5px">
+      <button class="primary" onclick="calibrateGlobeCenter()" title="Look straight at screen center and tap to calibrate camera offset">🎯 Cal Center</button>
+      <button id="btnGlobePip" onclick="toggleGlobePip()">👁 PIP: OFF</button>
+      <button onclick="sendGlobeConfig(true)">❄ Shake!</button>
     </div>
-    <div class="row" style="justify-content:space-between;flex-wrap:nowrap">
-      <input type="range" id="globeDepthSlider" min="60" max="220" value="130" oninput="onGlobeDepthInput(this.value)" style="flex:1;height:18px" />
-      <select id="globeExpSelect" onchange="sendGlobeConfig(false)" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:4px 6px;font-size:0.74rem">
-        <option value="0" selected>☀ Bright 3×</option>
-        <option value="1">🌙 Night 4×</option>
-        <option value="2">🌤 Normal</option>
+    <div class="row" style="justify-content:space-between;flex-wrap:nowrap;gap:6px;margin-bottom:4px">
+      <label style="font-size:0.68rem;color:var(--muted);white-space:nowrap">Depth</label>
+      <input type="range" id="globeDepthSlider" min="60" max="200" value="100" oninput="onGlobeDepthInput(this.value)" style="flex:1;height:16px" />
+      <label style="font-size:0.68rem;color:var(--muted);white-space:nowrap">CamY</label>
+      <input type="range" id="globeCamYSlider" min="-150" max="300" value="135" oninput="onGlobeCalInput()" style="flex:1;height:16px" />
+    </div>
+    <div class="row" style="justify-content:space-between;flex-wrap:nowrap;gap:6px">
+      <label style="font-size:0.68rem;color:var(--muted);white-space:nowrap">FOV</label>
+      <input type="range" id="globeFovSlider" min="60" max="160" value="100" oninput="onGlobeCalInput()" style="flex:1;height:16px" />
+      <button id="btnGlobeFlipX" onclick="toggleGlobeFlipX()" style="padding:3px 7px;font-size:0.7rem">⇄ X</button>
+      <button onclick="resetGlobeCal()" style="padding:3px 7px;font-size:0.7rem" title="Reset camera calibration to CoreS3 defaults">↺</button>
+      <select id="globeExpSelect" onchange="sendGlobeConfig(false)" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:3px 5px;font-size:0.7rem">
+        <option value="0" selected>☀ 3×</option>
+        <option value="1">🌙 4×</option>
+        <option value="2">🌤 1×</option>
       </select>
     </div>
   </div>
@@ -618,7 +627,7 @@
 
       <!-- Firmware Flasher -->
       <div class="card" id="flashCard">
-        <h2><span>Firmware Flasher (v0.9.11 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
+        <h2><span>Firmware Flasher (v0.9.12 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
         <div class="row" style="margin-bottom:8px">
           <button id="btnFlashBle" class="primary" onclick="flashViaBleOta()" disabled>⚡ Flash via BLE OTA</button>
           <button id="btnBootMode" onclick="enterBootloader()" disabled>Reboot to Download</button>
@@ -852,8 +861,9 @@ async function sendOut(bytes) {
     const frame = new Uint8Array(1 + PAYLOAD_LEN);
     frame[0] = VENDOR_MAGIC;
     frame.set(buf, 1);
-    // Coalesce queued head-move (0x01) and joystick velocity (0x12) packets so dragging stays lag-free
-    if ((buf[0] === 0x01 || buf[0] === 0x12) && bleTxQueue.length > 0 && bleTxQueue[bleTxQueue.length - 1][1] === buf[0]) {
+    // Coalesce queued head-move (0x01) and non-zero joystick velocity (0x12) packets; never drop a (0,0) stop!
+    const isStopJoy = (buf[0] === 0x12 && buf[1] === 0 && buf[2] === 0);
+    if ((buf[0] === 0x01 || (buf[0] === 0x12 && !isStopJoy)) && bleTxQueue.length > 0 && bleTxQueue[bleTxQueue.length - 1][1] === buf[0]) {
       bleTxQueue[bleTxQueue.length - 1] = frame;
     } else {
       if (bleTxQueue.length > 16) bleTxQueue.shift();
@@ -1320,7 +1330,10 @@ function sendPartyHorn() {
 
 let globePipOn = false;
 let globeFlipX = false;
-let globeDepthPct = 130;
+let globeDepthPct = 100;
+let globeCamOffX = 0;
+let globeCamOffY = 135; // +1.35 half-heights (CoreS3 top-bezel camera ~20.5mm above LCD center)
+let globeFovPct = 100;
 
 function sendGlobeConfig(triggerShake) {
   const expMode = $('globeExpSelect') ? (parseInt($('globeExpSelect').value, 10) & 3) : 0;
@@ -1328,11 +1341,44 @@ function sendGlobeConfig(triggerShake) {
   sendOut(new Uint8Array([0x16, flags, globeDepthPct & 0xFF, triggerShake ? 1 : 0]));
 }
 
+function sendGlobeCal(action) {
+  const pkt = new Uint8Array(7);
+  pkt[0] = 0x17; // CMD_SET_GLOBE_CAL
+  pkt[1] = action & 0xFF;
+  setI16(pkt, 2, globeCamOffX);
+  setI16(pkt, 4, globeCamOffY);
+  pkt[6] = globeFovPct & 0xFF;
+  sendOut(pkt);
+}
+
+function calibrateGlobeCenter() {
+  sendGlobeCal(1); // Auto-zero camera offset from current straight-ahead eye detection!
+}
+
+function resetGlobeCal() {
+  globeCamOffX = 0;
+  globeCamOffY = 135;
+  globeFovPct = 100;
+  if ($('globeCamYSlider')) $('globeCamYSlider').value = '135';
+  if ($('globeFovSlider')) $('globeFovSlider').value = '100';
+  if ($('globeCamYVal')) $('globeCamYVal').textContent = '+1.35';
+  if ($('globeFovVal')) $('globeFovVal').textContent = '100%';
+  sendGlobeCal(2);
+}
+
+function onGlobeCalInput() {
+  globeCamOffY = parseInt($('globeCamYSlider')?.value || '135', 10);
+  globeFovPct = parseInt($('globeFovSlider')?.value || '100', 10);
+  if ($('globeCamYVal')) $('globeCamYVal').textContent = (globeCamOffY >= 0 ? '+' : '') + (globeCamOffY / 100).toFixed(2);
+  if ($('globeFovVal')) $('globeFovVal').textContent = globeFovPct + '%';
+  sendGlobeCal(0);
+}
+
 function toggleGlobePip() {
   globePipOn = !globePipOn;
   if ($('btnGlobePip')) {
     $('btnGlobePip').classList.toggle('active', globePipOn);
-    $('btnGlobePip').textContent = globePipOn ? '👁 Eye PIP: ON' : '👁 Eye PIP: OFF';
+    $('btnGlobePip').textContent = globePipOn ? '👁 PIP: ON' : '👁 PIP: OFF';
   }
   sendGlobeConfig(false);
 }
@@ -1341,13 +1387,13 @@ function toggleGlobeFlipX() {
   globeFlipX = !globeFlipX;
   if ($('btnGlobeFlipX')) {
     $('btnGlobeFlipX').classList.toggle('active', globeFlipX);
-    $('btnGlobeFlipX').textContent = globeFlipX ? '⇄ X: Flip' : '⇄ X: Normal';
+    $('btnGlobeFlipX').textContent = globeFlipX ? '⇄ X:Flip' : '⇄ X';
   }
   sendGlobeConfig(false);
 }
 
 function onGlobeDepthInput(val) {
-  globeDepthPct = Math.max(60, Math.min(220, parseInt(val, 10) || 130));
+  globeDepthPct = Math.max(60, Math.min(200, parseInt(val, 10) || 100));
   if ($('globeDepthVal')) $('globeDepthVal').textContent = globeDepthPct + '%';
   sendGlobeConfig(false);
 }
@@ -1512,7 +1558,6 @@ camStage.addEventListener('pointerdown', (e) => {
   camJoyVx = 0;
   camJoyVy = 0;
   camJoyLastSend = 0;
-  updateCamJoystickFromEvent(e);
   if (camJoyTimer) clearInterval(camJoyTimer);
   camJoyTimer = setInterval(() => {
     if (camJoyPointerId !== null && touchControlMode === 'relative' && (camJoyVx !== 0 || camJoyVy !== 0)) {

@@ -44,6 +44,7 @@ enum Command : uint8_t {
     CMD_SET_SING_MODE   = 0x14, // uint8 enable(0/1), uint8 volPct(0..100), uint8 sparkleOn(0/1) -> 16kHz BLE IMA-ADPCM speaker + New Year singing face
     CMD_PARTY_HORN      = 0x15, // Blow celebratory party horn + confetti LEDs + cheerful bounce!
     CMD_SET_GLOBE_CFG   = 0x16, // uint8 flags(b0=showPip,b1=flipX,b2..3=expMode), uint8 depthGainPct(40..250), uint8 shake(0/1)
+    CMD_SET_GLOBE_CAL   = 0x17, // uint8 action(0=set,1=autoCenter,2=reset), int16 offX_x100, int16 offY_x100, uint8 fovPct(60..160)
     CMD_ENTER_BOOT      = 0xFE, // magic bytes [0xB0, 0x07] -> reboot into USB ROM download mode
 };
 
