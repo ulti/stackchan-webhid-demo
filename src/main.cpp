@@ -756,11 +756,13 @@ static void updateManualPosePress(uint32_t now) {
     }
 }
 
-static void updateJoystick(uint32_t now) {
+static void updateJoystick() {
     if (!sJoyActive) return;
+    uint32_t now = millis();
 
-    // Safety deadman: stop cleanly if joystick heartbeat times out (750 ms tolerates BLE JPEG/AI bursts)
-    if (now - sJoyLastCmdMs > 750) {
+    // Safety deadman (signed wrap-safe delta so a packet timestamped >= loop's earlier millis() can NEVER underflow!)
+    int32_t sinceCmdMs = static_cast<int32_t>(now - sJoyLastCmdMs);
+    if (sinceCmdMs > 750) {
         sJoyActive = false;
         sJoyVx = 0;
         sJoyVy = 0;
@@ -771,8 +773,9 @@ static void updateJoystick(uint32_t now) {
     }
 
     // Pace at 40 ms (25 Hz) matching Absolute mode's proven cadence — avoids fighting M5StackChan's 50 Hz spring!
-    if (now - sJoyLastTickMs < 40) return;
-    float dt = static_cast<float>(now - sJoyLastTickMs) * 0.001f;
+    int32_t dtMs = static_cast<int32_t>(now - sJoyLastTickMs);
+    if (dtMs < 40) return;
+    float dt = static_cast<float>(dtMs) * 0.001f;
     if (dt > 0.12f) dt = 0.12f;
     sJoyLastTickMs = now;
 
@@ -1414,8 +1417,8 @@ static void updatePetBehaviors(uint32_t now) {
     }
 
     if (sPetMode && sScreenMode != 3 && sScreenMode != 6) {
-        // Get sleepy after 45s idle
-        if (now - sLastInteractionMs > 45000 && sFace.expr == EXPR_NEUTRAL) {
+        // Get sleepy after 45s idle (signed wrap-safe delta prevents underflow)
+        if (static_cast<int32_t>(now - sLastInteractionMs) > 45000 && sFace.expr == EXPR_NEUTRAL) {
             sFace.expr = EXPR_SLEEPY;
             sLedR = 25; sLedG = 35; sLedB = 90; sLedEffect = LED_BREATHE;
             M5StackChan.Motion.move(0, 100, 200);
@@ -1808,7 +1811,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan v0.9.13", 3000);
+    setSpeech("StackChan v0.9.14", 3000);
 }
 
 void loop() {
@@ -1872,9 +1875,12 @@ void loop() {
     if (sVideoCall.isActive())  sVideoCall.syncHardware(audioIdle);
     if (sEyeGlobe.isActive())   sEyeGlobe.syncHardware(audioIdle);
 
+    // Refresh `now` after BLE/USB packet handling so downstream timestamp checks never see a stale `now < packetNow`!
+    now = millis();
+
     // Dedicated Security Camera Mode loop: manual pan/tilt & joystick only, live BLE JPEG video stream
     if (sScreenMode == 4) {
-        updateJoystick(now);
+        updateJoystick();
         sSecCam.tick(sBleSerial, now);
         sendHidTelemetry(now);
         vTaskDelay(1);
@@ -1883,7 +1889,7 @@ void loop() {
 
     // Dedicated Full-Duplex Video Call Mode loop: 2-way video + 2-way 8kHz audio + manual joystick
     if (sScreenMode == 5) {
-        updateJoystick(now);
+        updateJoystick();
         sVideoCall.tick(sBleSerial, now);
         sendHidTelemetry(now);
         vTaskDelay(1);
@@ -1901,7 +1907,7 @@ void loop() {
     updatePetBehaviors(now);
     updateAudio(now);
     updateAnimation(now);
-    updateJoystick(now);
+    updateJoystick();
     updateManualPosePress(now);
     updateLeds(now);
 
