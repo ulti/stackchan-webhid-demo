@@ -60,6 +60,327 @@ inline void prelu<int16_t>(void* const args_ptr) {
 #include "dl_image_preprocessor.hpp"
 #include "dl_detect_msr_postprocessor.hpp"
 
+// Prebuilt Arduino-ESP32 esp-dl (CONFIG_ESPDL_COMPILE_STRIP) omits all int8 (s8) Conv2D & DepthwiseConv2D
+// kernels, causing dl::module::Conv::forward() to return early without writing outputs!
+// This bit-exact S8ConvModule unpacks N16HWC16/UNALIGNED weights once into 16-byte aligned PSRAM and uses
+// ESP32-S3 PIE 128-bit SIMD (ee.vmulas.s8.accx: 16 MACs/cycle) for 1x1 convolutions + fast scalar paths.
+namespace dl {
+namespace module {
+class S8ConvModule : public Module {
+private:
+    std::vector<int>  m_dilations;
+    std::vector<int>  m_strides;
+    int               m_group;
+    activation_type_t m_act;
+    std::vector<int>  m_pads; // [top, bottom, left, right]
+    int8_t*           m_wUnpacked = nullptr;
+    int               m_wKh = 0, m_wKw = 0, m_wCi = 0, m_wN = 0;
+
+    static inline int8_t quantClampS8(int32_t acc, int macShift, bool relu) {
+        int32_t v;
+        if (macShift > 0) {
+            v = (acc + (1 << (macShift - 1))) >> macShift;
+        } else if (macShift < 0) {
+            v = acc << (-macShift);
+        } else {
+            v = acc;
+        }
+        if (relu && v < 0) return 0;
+        if (v > 127) return 127;
+        if (v < -128) return -128;
+        return static_cast<int8_t>(v);
+    }
+
+    static inline int32_t dotS8Pie16(const int8_t* a, const int8_t* b, int blocks16) {
+        int32_t acc;
+        asm volatile(
+            "ee.zero.accx\n"
+            "loopnez %[cnt], 1f\n"
+            "ee.vld.128.ip q0, %[pa], 16\n"
+            "ee.vld.128.ip q1, %[pb], 16\n"
+            "ee.vmulas.s8.accx q0, q1\n"
+            "1:\n"
+            "rur.accx_0 %[res]\n"
+            : [res] "=r"(acc), [pa] "+r"(a), [pb] "+r"(b)
+            : [cnt] "r"(blocks16)
+            : "memory"
+        );
+        return acc;
+    }
+
+    void ensureWeightsUnpacked(TensorBase* filter) {
+        if (m_wUnpacked) return;
+        const int8_t* raw = static_cast<const int8_t*>(filter->get_element_ptr());
+        if (!raw) return;
+
+        if (m_group == 1) {
+            // Raw N16HWC16 / N16HWC16_UNALIGNED layout, filter->shape = [Kh, Kw, Ci, N]
+            m_wKh = filter->shape[0];
+            m_wKw = filter->shape[1];
+            m_wCi = filter->shape[2];
+            m_wN  = filter->shape[3];
+            const int K = m_wKh * m_wKw * m_wCi;
+            const size_t bytes = static_cast<size_t>(m_wN) * static_cast<size_t>(K);
+            m_wUnpacked = static_cast<int8_t*>(
+                heap_caps_aligned_alloc(16, (bytes + 15) & ~size_t(15), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+            if (!m_wUnpacked) return;
+
+            const int alignedN = (m_wN / 16) * 16;
+            const int blkCnt = alignedN / 16;
+            size_t off = 0;
+            for (int b = 0; b < blkCnt; ++b) {
+                for (int k = 0; k < K; ++k) {
+                    const int8_t* src16 = raw + off;
+                    off += 16;
+                    for (int l = 0; l < 16; ++l) {
+                        m_wUnpacked[(b * 16 + l) * K + k] = src16[l];
+                    }
+                }
+            }
+            const int rem = m_wN - alignedN;
+            if (rem > 0) {
+                memcpy(m_wUnpacked + static_cast<size_t>(alignedN) * K, raw + off, static_cast<size_t>(rem) * K);
+            }
+        } else {
+            // Depthwise: filter->shape = [Kh, Kw, N, 1] -> unpack to [Kh * Kw, N]
+            m_wKh = filter->shape[0];
+            m_wKw = filter->shape[1];
+            m_wN  = filter->shape[2];
+            m_wCi = m_wN;
+            const int K = m_wKh * m_wKw;
+            const size_t bytes = static_cast<size_t>(K) * static_cast<size_t>(m_wN);
+            m_wUnpacked = static_cast<int8_t*>(
+                heap_caps_aligned_alloc(16, (bytes + 15) & ~size_t(15), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+            if (!m_wUnpacked) return;
+
+            const int alignedN = (m_wN / 16) * 16;
+            const int blkCnt = alignedN / 16;
+            size_t off = 0;
+            for (int b = 0; b < blkCnt; ++b) {
+                for (int k = 0; k < K; ++k) {
+                    memcpy(m_wUnpacked + k * m_wN + b * 16, raw + off, 16);
+                    off += 16;
+                }
+            }
+            const int rem = m_wN - alignedN;
+            if (rem > 0) {
+                for (int k = 0; k < K; ++k) {
+                    memcpy(m_wUnpacked + k * m_wN + alignedN, raw + off, rem);
+                    off += rem;
+                }
+            }
+        }
+    }
+
+public:
+    S8ConvModule(activation_type_t act,
+                 std::vector<int> pads,
+                 std::vector<int> dilations,
+                 std::vector<int> strides,
+                 const char* name,
+                 int group,
+                 quant_type_t qtype) :
+        Module(name, MODULE_NON_INPLACE, qtype),
+        m_dilations(std::move(dilations)),
+        m_strides(std::move(strides)),
+        m_group(group),
+        m_act(act),
+        m_pads(std::move(pads)) {}
+
+    ~S8ConvModule() override {
+        if (m_wUnpacked) {
+            heap_caps_free(m_wUnpacked);
+            m_wUnpacked = nullptr;
+        }
+    }
+
+    std::vector<std::vector<int>> get_output_shape(std::vector<std::vector<int>>& input_shapes) override {
+        const auto& inSh = input_shapes[0];
+        const auto& fSh  = input_shapes[1];
+        std::vector<int> outSh = inSh;
+        int dh = m_dilations.empty() ? 1 : m_dilations[0];
+        int dw = (m_dilations.size() < 2) ? 1 : m_dilations[1];
+        int sh = m_strides.empty() ? 1 : m_strides[0];
+        int sw = (m_strides.size() < 2) ? 1 : m_strides[1];
+        int pt = (m_pads.size() > 0) ? m_pads[0] : 0;
+        int pb = (m_pads.size() > 1) ? m_pads[1] : 0;
+        int pl = (m_pads.size() > 2) ? m_pads[2] : 0;
+        int pr = (m_pads.size() > 3) ? m_pads[3] : 0;
+        outSh[1] = (inSh[1] + pt + pb - dh * (fSh[0] - 1) - 1) / sh + 1;
+        outSh[2] = (inSh[2] + pl + pr - dw * (fSh[1] - 1) - 1) / sw + 1;
+        outSh[3] = (m_group == 1) ? fSh[3] : inSh[3];
+        return {outSh};
+    }
+
+    void forward(ModelContext* context, runtime_mode_t mode = RUNTIME_MODE_AUTO) override {
+        (void)mode;
+        TensorBase* input  = context->get_tensor(m_inputs_index[0]);
+        TensorBase* filter = context->get_tensor(m_inputs_index[1]);
+        TensorBase* bias   = (m_inputs_index.size() >= 3) ? context->get_tensor(m_inputs_index[2]) : nullptr;
+        TensorBase* output = context->get_tensor(m_outputs_index[0]);
+        if (!input || !filter || !output) return;
+
+        ensureWeightsUnpacked(filter);
+        if (!m_wUnpacked) return;
+
+        const int8_t* in  = static_cast<const int8_t*>(input->get_element_ptr());
+        int8_t*       out = static_cast<int8_t*>(output->get_element_ptr());
+        const int Hi = input->shape[1], Wi = input->shape[2], Ci = input->shape[3];
+        const int Ho = output->shape[1], Wo = output->shape[2], N = output->shape[3];
+        const int Kh = m_wKh, Kw = m_wKw;
+        const int sh = m_strides.empty() ? 1 : m_strides[0];
+        const int sw = (m_strides.size() < 2) ? 1 : m_strides[1];
+        const int pt = (m_pads.size() > 0) ? m_pads[0] : 0;
+        const int pl = (m_pads.size() > 2) ? m_pads[2] : 0;
+
+        const int xExp = static_cast<int>(input->exponent);
+        const int wExp = static_cast<int>(filter->exponent);
+        const int oExp = static_cast<int>(output->exponent);
+        const int macShift = oExp - xExp - wExp;
+        const bool doRelu = (m_act == ReLU);
+
+        int32_t biasAligned[256];
+        const int nCap = (N < 256) ? N : 256;
+        if (bias && bias->get_element_ptr()) {
+            const int32_t* bp = static_cast<const int32_t*>(bias->get_element_ptr());
+            const int bShift = (xExp + wExp) - static_cast<int>(bias->exponent);
+            for (int n = 0; n < nCap; ++n) {
+                int32_t bv = bp[n];
+                if (bShift > 0) bv >>= bShift;
+                else if (bShift < 0) bv <<= (-bShift);
+                biasAligned[n] = bv;
+            }
+        } else {
+            memset(biasAligned, 0, sizeof(int32_t) * static_cast<size_t>(nCap));
+        }
+
+        if (m_group == 1) {
+            if (Kh == 1 && Kw == 1 && pt == 0 && pl == 0) {
+                // Fast path: 1x1 pointwise convolution (PIE 128-bit SIMD when Ci % 16 == 0!)
+                const bool canPie = ((Ci & 15) == 0) && ((reinterpret_cast<uintptr_t>(in) & 15) == 0);
+                const int blocks16 = Ci >> 4;
+                for (int oy = 0; oy < Ho; ++oy) {
+                    const int iy = oy * sh;
+                    for (int ox = 0; ox < Wo; ++ox) {
+                        const int ix = ox * sw;
+                        const int8_t* ip = in + (iy * Wi + ix) * Ci;
+                        int8_t* op = out + (oy * Wo + ox) * N;
+                        if (canPie) {
+                            for (int n = 0; n < N; ++n) {
+                                int32_t acc = biasAligned[n] + dotS8Pie16(ip, m_wUnpacked + n * Ci, blocks16);
+                                op[n] = quantClampS8(acc, macShift, doRelu);
+                            }
+                        } else {
+                            for (int n = 0; n < N; ++n) {
+                                int32_t acc = biasAligned[n];
+                                const int8_t* wp = m_wUnpacked + n * Ci;
+                                int c = 0;
+                                for (; c + 3 < Ci; c += 4) {
+                                    acc += static_cast<int32_t>(ip[c])     * wp[c]
+                                         + static_cast<int32_t>(ip[c + 1]) * wp[c + 1]
+                                         + static_cast<int32_t>(ip[c + 2]) * wp[c + 2]
+                                         + static_cast<int32_t>(ip[c + 3]) * wp[c + 3];
+                                }
+                                for (; c < Ci; ++c) acc += static_cast<int32_t>(ip[c]) * wp[c];
+                                op[n] = quantClampS8(acc, macShift, doRelu);
+                            }
+                        }
+                    }
+                }
+            } else {
+                // General Kh x Kw standard convolution (e.g. Conv_0 3x3 Ci=3)
+                const int K = Kh * Kw * Ci;
+                for (int oy = 0; oy < Ho; ++oy) {
+                    const int iy0 = oy * sh - pt;
+                    for (int ox = 0; ox < Wo; ++ox) {
+                        const int ix0 = ox * sw - pl;
+                        int8_t* op = out + (oy * Wo + ox) * N;
+                        const bool inside = (iy0 >= 0 && iy0 + Kh <= Hi && ix0 >= 0 && ix0 + Kw <= Wi);
+                        for (int n = 0; n < N; ++n) {
+                            int32_t acc = biasAligned[n];
+                            const int8_t* wp = m_wUnpacked + n * K;
+                            if (inside) {
+                                for (int ky = 0; ky < Kh; ++ky) {
+                                    const int8_t* row = in + ((iy0 + ky) * Wi + ix0) * Ci;
+                                    const int rowLen = Kw * Ci;
+                                    for (int j = 0; j < rowLen; ++j) {
+                                        acc += static_cast<int32_t>(row[j]) * (*wp++);
+                                    }
+                                }
+                            } else {
+                                for (int ky = 0; ky < Kh; ++ky) {
+                                    const int iy = iy0 + ky;
+                                    if (iy < 0 || iy >= Hi) { wp += Kw * Ci; continue; }
+                                    for (int kx = 0; kx < Kw; ++kx) {
+                                        const int ix = ix0 + kx;
+                                        if (ix < 0 || ix >= Wi) { wp += Ci; continue; }
+                                        const int8_t* ip = in + (iy * Wi + ix) * Ci;
+                                        for (int c = 0; c < Ci; ++c) {
+                                            acc += static_cast<int32_t>(ip[c]) * (*wp++);
+                                        }
+                                    }
+                                }
+                            }
+                            op[n] = quantClampS8(acc, macShift, doRelu);
+                        }
+                    }
+                }
+            }
+        } else {
+            // Depthwise Kh x Kw convolution (group == Ci == N <= 256)
+            int32_t acc[256];
+            for (int oy = 0; oy < Ho; ++oy) {
+                const int iy0 = oy * sh - pt;
+                for (int ox = 0; ox < Wo; ++ox) {
+                    const int ix0 = ox * sw - pl;
+                    memcpy(acc, biasAligned, sizeof(int32_t) * static_cast<size_t>(nCap));
+                    for (int ky = 0; ky < Kh; ++ky) {
+                        const int iy = iy0 + ky;
+                        if (iy < 0 || iy >= Hi) continue;
+                        for (int kx = 0; kx < Kw; ++kx) {
+                            const int ix = ix0 + kx;
+                            if (ix < 0 || ix >= Wi) continue;
+                            const int8_t* ip = in + (iy * Wi + ix) * N;
+                            const int8_t* wp = m_wUnpacked + (ky * Kw + kx) * N;
+                            for (int c = 0; c < nCap; ++c) {
+                                acc[c] += static_cast<int32_t>(ip[c]) * wp[c];
+                            }
+                        }
+                    }
+                    int8_t* op = out + (oy * Wo + ox) * N;
+                    for (int c = 0; c < nCap; ++c) {
+                        op[c] = quantClampS8(acc[c], macShift, doRelu);
+                    }
+                }
+            }
+        }
+    }
+
+    static Module* deserialize(fbs::FbsModel* fbs_model, std::string node_name) {
+        std::vector<int> pads, strides, dilations;
+        int group = 1;
+        activation_type_t act = Linear;
+        quant_type_t qtype = QUANT_TYPE_SYMM_8BIT;
+        fbs_model->get_operation_attribute(node_name, "pads", pads);
+        fbs_model->get_operation_attribute(node_name, "strides", strides);
+        fbs_model->get_operation_attribute(node_name, "dilations", dilations);
+        fbs_model->get_operation_attribute(node_name, "group", group);
+        fbs_model->get_operation_attribute(node_name, "activation", act);
+        fbs_model->get_operation_attribute(node_name, "quant_type", qtype);
+        if (pads.size() == 4) {
+            pads = {pads[0], pads[2], pads[1], pads[3]};
+        } else if (pads.empty()) {
+            pads = {0, 0, 0, 0};
+        }
+        return new S8ConvModule(act, std::move(pads), std::move(dilations), std::move(strides),
+                                node_name.c_str(), group, qtype);
+    }
+
+    void print() override {}
+};
+} // namespace module
+} // namespace dl
+
 extern "C" {
 extern const uint8_t g_msr_face_model_espdl[];
 extern const uint8_t g_mnp_face_model_espdl[];
@@ -531,10 +852,11 @@ private:
         // Explicit MALLOC_CAP_INTERNAL|DMA allocations from hardware drivers remain completely unaffected.
         heap_caps_malloc_extmem_enable(0);
 
-        // Prebuilt Arduino-ESP32 esp-dl strips vision ops; register Concat, Relu, PRelu from header-only classes!
+        // Prebuilt Arduino-ESP32 esp-dl strips s8 Conv kernels + vision ops; register our S8ConvModule + Concat/Relu/PRelu!
         gEyeBreadcrumb = 0x6110;
         auto* creator = dl::module::ModuleCreator::get_instance();
         creator->register_dl_modules();
+        creator->register_module("Conv",   dl::module::S8ConvModule::deserialize);
         creator->register_module("Concat", dl::module::Concat::deserialize);
         creator->register_module("Relu",   dl::module::Relu::deserialize);
         creator->register_module("PRelu",  dl::module::PRelu::deserialize);
@@ -565,9 +887,10 @@ private:
              {16, 16, 9, 9, {{64, 64}, {128, 128}}}});
 
         // NOTE: _msrModel->minimize() calls ModuleCreator::get_instance()->clear()!
-        // Re-register PRelu (and built-ins) right before loading MNP!
+        // Re-register our S8ConvModule + PRelu right before loading MNP!
         gEyeBreadcrumb = 0x6114;
         creator->register_dl_modules();
+        creator->register_module("Conv",  dl::module::S8ConvModule::deserialize);
         creator->register_module("PRelu", dl::module::PRelu::deserialize);
         _mnpModel = new dl::Model(
             reinterpret_cast<const char*>(g_mnp_face_model_espdl),
