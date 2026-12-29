@@ -402,7 +402,7 @@
 <div id="remoteShell">
 
 <header>
-  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.7rem;font-weight:700;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 6px">v0.9.12</span></h1>
+  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.7rem;font-weight:700;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 6px">v0.9.13</span></h1>
   <div class="row" style="flex-wrap:nowrap">
     <button id="btnConnectBle" class="primary">Connect BLE</button>
     <button id="btnOpenTools" onclick="toggleToolsDrawer(true)">⚙ Tools</button>
@@ -469,7 +469,7 @@
   <div id="deck-globe" class="deck-pane">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;font-size:0.74rem">
       <span style="color:#4cc9f0;font-weight:700">🔮 Eye-Tracked 3D Globe</span>
-      <span style="color:var(--muted)">Depth <b id="globeDepthVal" style="color:var(--text)">100%</b> · Y <b id="globeCamYVal" style="color:var(--text)">+1.35</b> · FOV <b id="globeFovVal" style="color:var(--text)">100%</b></span>
+      <span style="color:var(--muted)">Depth <b id="globeDepthVal" style="color:var(--text)">100%</b> · Y <b id="globeCamYVal" style="color:var(--text)">-1.35</b> · FOV <b id="globeFovVal" style="color:var(--text)">100%</b></span>
     </div>
     <div class="grid-3" style="margin-bottom:5px">
       <button class="primary" onclick="calibrateGlobeCenter()" title="Look straight at screen center and tap to calibrate camera offset">🎯 Cal Center</button>
@@ -480,7 +480,7 @@
       <label style="font-size:0.68rem;color:var(--muted);white-space:nowrap">Depth</label>
       <input type="range" id="globeDepthSlider" min="60" max="200" value="100" oninput="onGlobeDepthInput(this.value)" style="flex:1;height:16px" />
       <label style="font-size:0.68rem;color:var(--muted);white-space:nowrap">CamY</label>
-      <input type="range" id="globeCamYSlider" min="-150" max="300" value="135" oninput="onGlobeCalInput()" style="flex:1;height:16px" />
+      <input type="range" id="globeCamYSlider" min="-300" max="200" value="-135" oninput="onGlobeCalInput()" style="flex:1;height:16px" />
     </div>
     <div class="row" style="justify-content:space-between;flex-wrap:nowrap;gap:6px">
       <label style="font-size:0.68rem;color:var(--muted);white-space:nowrap">FOV</label>
@@ -627,7 +627,7 @@
 
       <!-- Firmware Flasher -->
       <div class="card" id="flashCard">
-        <h2><span>Firmware Flasher (v0.9.12 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
+        <h2><span>Firmware Flasher (v0.9.13 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
         <div class="row" style="margin-bottom:8px">
           <button id="btnFlashBle" class="primary" onclick="flashViaBleOta()" disabled>⚡ Flash via BLE OTA</button>
           <button id="btnBootMode" onclick="enterBootloader()" disabled>Reboot to Download</button>
@@ -1332,7 +1332,7 @@ let globePipOn = false;
 let globeFlipX = false;
 let globeDepthPct = 100;
 let globeCamOffX = 0;
-let globeCamOffY = 135; // +1.35 half-heights (CoreS3 top-bezel camera ~20.5mm above LCD center)
+let globeCamOffY = -135; // -1.35 half-heights (CoreS3 bottom-bezel camera ~21mm below LCD center)
 let globeFovPct = 100;
 
 function sendGlobeConfig(triggerShake) {
@@ -1357,17 +1357,17 @@ function calibrateGlobeCenter() {
 
 function resetGlobeCal() {
   globeCamOffX = 0;
-  globeCamOffY = 135;
+  globeCamOffY = -135;
   globeFovPct = 100;
-  if ($('globeCamYSlider')) $('globeCamYSlider').value = '135';
+  if ($('globeCamYSlider')) $('globeCamYSlider').value = '-135';
   if ($('globeFovSlider')) $('globeFovSlider').value = '100';
-  if ($('globeCamYVal')) $('globeCamYVal').textContent = '+1.35';
+  if ($('globeCamYVal')) $('globeCamYVal').textContent = '-1.35';
   if ($('globeFovVal')) $('globeFovVal').textContent = '100%';
   sendGlobeCal(2);
 }
 
 function onGlobeCalInput() {
-  globeCamOffY = parseInt($('globeCamYSlider')?.value || '135', 10);
+  globeCamOffY = parseInt($('globeCamYSlider')?.value || '-135', 10);
   globeFovPct = parseInt($('globeFovSlider')?.value || '100', 10);
   if ($('globeCamYVal')) $('globeCamYVal').textContent = (globeCamOffY >= 0 ? '+' : '') + (globeCamOffY / 100).toFixed(2);
   if ($('globeFovVal')) $('globeFovVal').textContent = globeFovPct + '%';

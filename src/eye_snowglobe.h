@@ -508,10 +508,10 @@ public:
         }
     }
 
-    // Calibrate camera offset relative to screen center (in screen-half-height units; CoreS3 default Y = +1.35 ≈ +20.5 mm)
+    // Calibrate camera offset relative to screen center (in screen-half-height units; CoreS3 bottom bezel default Y = -1.35 ≈ -21 mm)
     void setCalibration(float offX, float offY, uint8_t fovPct) {
         _camOffX = constrain(offX, -3.0f, 3.0f);
-        _camOffY = constrain(offY, -2.5f, 3.5f);
+        _camOffY = constrain(offY, -3.5f, 3.5f);
         _camFovPct = constrain(fovPct, 60, 160);
         saveCalibrationToNvs();
         _calToastUntilMs = millis() + 1800;
@@ -533,7 +533,7 @@ public:
         portEXIT_CRITICAL(&_eyeMux);
         if (s.valid || (millis() - _lastLockMs < 1500)) {
             _camOffX = constrain(-s.camEx, -3.0f, 3.0f);
-            _camOffY = constrain(-s.camEy, -2.5f, 3.5f);
+            _camOffY = constrain(-s.camEy, -3.5f, 3.5f);
             saveCalibrationToNvs();
             // Reset world eye cleanly to dead-center straight ahead at current servo pose
             constexpr float kDeg10ToRad = 3.14159265f / 1800.0f;
@@ -743,9 +743,10 @@ private:
     uint8_t         _expMode = 0;         // 0=Indoor Bright, 1=Night Boost, 2=Normal
     volatile float  _manualShakePending = 0.0f;
 
-    // Physical camera-to-screen calibration (CoreS3 GC0308 sits ~20.5 mm = +1.35 half-heights above LCD center!)
-    static constexpr float kDefaultCamOffX = 0.0f;
-    static constexpr float kDefaultCamOffY = 1.35f;
+    // Physical camera-to-screen calibration (CoreS3 GC0308 sits in the bottom bezel ~21 mm = -1.35 half-heights below LCD center!)
+    static constexpr float   kDefaultCamOffX = 0.0f;
+    static constexpr float   kDefaultCamOffY = -1.35f;
+    static constexpr uint8_t kCalNvsVersion  = 2;
     volatile float   _camOffX = kDefaultCamOffX;
     volatile float   _camOffY = kDefaultCamOffY;
     volatile uint8_t _camFovPct = 100;
@@ -817,9 +818,12 @@ private:
     void loadCalibrationFromNvs() {
         Preferences prefs;
         if (prefs.begin("globe_cal", true)) {
-            _camOffX = constrain(prefs.getFloat("offX", kDefaultCamOffX), -3.0f, 3.0f);
-            _camOffY = constrain(prefs.getFloat("offY", kDefaultCamOffY), -2.5f, 3.5f);
-            _camFovPct = constrain(static_cast<int>(prefs.getUChar("fov", 100)), 60, 160);
+            uint8_t ver = prefs.getUChar("ver", 0);
+            if (ver == kCalNvsVersion) {
+                _camOffX = constrain(prefs.getFloat("offX", kDefaultCamOffX), -3.0f, 3.0f);
+                _camOffY = constrain(prefs.getFloat("offY", kDefaultCamOffY), -3.5f, 3.5f);
+                _camFovPct = constrain(static_cast<int>(prefs.getUChar("fov", 100)), 60, 160);
+            }
             prefs.end();
         }
     }
@@ -827,6 +831,7 @@ private:
     void saveCalibrationToNvs() {
         Preferences prefs;
         if (prefs.begin("globe_cal", false)) {
+            prefs.putUChar("ver", kCalNvsVersion);
             prefs.putFloat("offX", _camOffX);
             prefs.putFloat("offY", _camOffY);
             prefs.putUChar("fov", _camFovPct);
@@ -1326,7 +1331,7 @@ private:
                 out.camEx = camEx;
                 out.camEy = camEy;
                 out.rawEz = rawZ;
-                // Add calibrated physical camera offset relative to LCD center (CoreS3 top bezel ≈ +1.35 half-heights)
+                // Add calibrated physical camera offset relative to LCD center (CoreS3 bottom bezel ≈ -1.35 half-heights)
                 out.rawEx = camEx + _camOffX;
                 out.rawEy = camEy + _camOffY;
             }

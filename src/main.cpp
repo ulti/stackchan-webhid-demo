@@ -1808,7 +1808,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan v0.9.12", 3000);
+    setSpeech("StackChan v0.9.13", 3000);
 }
 
 void loop() {
