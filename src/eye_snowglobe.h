@@ -6,6 +6,8 @@
 #include <esp_camera.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <freertos/idf_additions.h>
+#include <esp_heap_caps.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -70,6 +72,9 @@ public:
         _spr.createSprite(kW, kH);
 
         _pipBuf = static_cast<uint16_t*>(ps_malloc(kPipW * kPipH * sizeof(uint16_t)));
+        if (_pipBuf) {
+            memset(_pipBuf, 0, kPipW * kPipH * sizeof(uint16_t));
+        }
         initSceneData();
     }
 
@@ -95,6 +100,11 @@ public:
             _eyeFilterInit = false;
             _lastLockMs = 0;
             _faceLockedUi = false;
+            _pipHasFrame = false;
+            _camFrames = 0;
+            _lastCandCount = 0;
+            _diagCode = DIAG_INIT;
+            if (_pipBuf) memset(_pipBuf, 0, kPipW * kPipH * sizeof(uint16_t));
             _blizzard = 0.25f; // Gentle welcoming flurry on entry
             _swirl = 0.5f;
         }
@@ -170,14 +180,17 @@ public:
             M5.In_I2C.begin();
             delay(10);
 
-            // Launch Core 0 face & eye landmark tracking task
+            // Launch Core 0 face & eye landmark tracking task with 16 KB stack in PSRAM (zero internal DRAM pressure!)
             _taskStopReq = false;
             _taskRunning = true;
-            BaseType_t ok = xTaskCreatePinnedToCore(
-                trackTaskEntry, "eye_track", 12288, this, 1, &_taskHandle, 0);
+            _diagCode = DIAG_LOADING;
+            BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
+                trackTaskEntry, "eye_track", 16384, this, 1, &_taskHandle, 0,
+                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
             if (ok != pdPASS) {
                 _taskRunning = false;
                 _taskHandle = nullptr;
+                _diagCode = DIAG_TASK_FAIL;
             }
         } else {
             _camRunning = false;
@@ -291,6 +304,20 @@ private:
     volatile uint8_t _depthGainPct = 130; // 1.30x parallax gain feels extra vivid on a 2" display
     uint8_t         _expMode = 0;         // 0=Indoor Bright, 1=Night Boost, 2=Normal
     volatile float  _manualShakePending = 0.0f;
+
+    enum DiagCode : uint8_t {
+        DIAG_INIT = 0,
+        DIAG_LOADING = 1,
+        DIAG_RUNNING = 2,
+        DIAG_TASK_FAIL = 3,
+        DIAG_MSR_FAIL = 4,
+        DIAG_MNP_FAIL = 5,
+        DIAG_NO_FB = 6,
+    };
+    volatile DiagCode _diagCode = DIAG_INIT;
+    volatile bool     _pipHasFrame = false;
+    volatile uint32_t _camFrames = 0;
+    volatile uint8_t  _lastCandCount = 0;
 
     TaskHandle_t    _taskHandle = nullptr;
     volatile bool   _taskStopReq = false;
@@ -436,15 +463,17 @@ private:
         if (_msrModel && _mnpModel) return true;
         if (_modelsFailed) return false;
 
+        // Match Espressif human_face_detect: max_internal_size=0 (100% PSRAM, zero internal DRAM pressure!)
         _msrModel = new dl::Model(
             reinterpret_cast<const char*>(g_msr_face_model_espdl),
             fbs::MODEL_LOCATION_IN_FLASH_RODATA,
-            32768,
+            0,
             dl::MEMORY_MANAGER_GREEDY,
             nullptr,
             true);
         if (!_msrModel || !_msrModel->get_fbs_model()) {
             _modelsFailed = true;
+            _diagCode = DIAG_MSR_FAIL;
             return false;
         }
         _msrModel->minimize();
@@ -457,12 +486,13 @@ private:
         _mnpModel = new dl::Model(
             reinterpret_cast<const char*>(g_mnp_face_model_espdl),
             fbs::MODEL_LOCATION_IN_FLASH_RODATA,
-            24576,
+            0,
             dl::MEMORY_MANAGER_GREEDY,
             nullptr,
             true);
         if (!_mnpModel || !_mnpModel->get_fbs_model()) {
             _modelsFailed = true;
+            _diagCode = DIAG_MNP_FAIL;
             return false;
         }
         _mnpModel->minimize();
@@ -478,12 +508,13 @@ private:
         auto* self = static_cast<EyeTrackSnowglobeController*>(arg);
         self->trackTaskLoop();
         self->_taskRunning = false;
-        vTaskDelete(nullptr);
+        vTaskDeleteWithCaps(nullptr);
     }
 
     void trackTaskLoop() {
-        if (!ensureModelsLoaded()) {
-            return;
+        bool modelsOk = ensureModelsLoaded();
+        if (modelsOk) {
+            _diagCode = DIAG_RUNNING;
         }
 
         float prevU = 80.0f, prevV = 60.0f;
@@ -495,12 +526,15 @@ private:
         while (!_taskStopReq) {
             camera_fb_t* fb = esp_camera_fb_get();
             if (!fb) {
-                vTaskDelay(pdMS_TO_TICKS(5));
+                if (_camFrames == 0) _diagCode = DIAG_NO_FB;
+                vTaskDelay(pdMS_TO_TICKS(15));
                 continue;
             }
+            _camFrames = _camFrames + 1;
+            if (modelsOk) _diagCode = DIAG_RUNNING;
 
             // Optional 64x48 debug thumbnail downscale (very cheap: 3072 pixels)
-            if (_showPip && _pipBuf && fb->width == 160 && fb->height == 120) {
+            if (_showPip && _pipBuf && fb->width == 160 && fb->height == 120 && fb->len >= 160 * 120 * 2) {
                 const uint16_t* src = reinterpret_cast<const uint16_t*>(fb->buf);
                 for (int y = 0; y < kPipH; ++y) {
                     int sy = (y * 120) / kPipH;
@@ -511,6 +545,13 @@ private:
                         drow[x] = srow[sx];
                     }
                 }
+                _pipHasFrame = true;
+            }
+
+            if (!modelsOk) {
+                esp_camera_fb_return(fb);
+                vTaskDelay(pdMS_TO_TICKS(30));
+                continue;
             }
 
             dl::image::img_t img{};
@@ -526,6 +567,7 @@ private:
             _msrPost->postprocess();
             _msrPost->nms();
             auto& candidates = _msrPost->get_result(img.width, img.height);
+            _lastCandCount = static_cast<uint8_t>(candidates.size());
 
             // Stage 2: MNP refinement + 5-point landmarks on up to 2 best proposals
             EyeSample out{};
@@ -662,7 +704,7 @@ private:
             }
             portEXIT_CRITICAL(&_eyeMux);
 
-            vTaskDelay(pdMS_TO_TICKS(2));
+            vTaskDelay(pdMS_TO_TICKS(10));
         }
     }
 
@@ -1490,7 +1532,15 @@ private:
             const int px = 6, py = kH - kPipH - 6;
             s.drawRect(px - 1, py - 1, kPipW + 2, kPipH + 2,
                        _faceLockedUi ? s.color565(64, 240, 140) : s.color565(120, 140, 180));
-            s.pushImage(px, py, kPipW, kPipH, reinterpret_cast<const lgfx::swap565_t*>(_pipBuf));
+            if (_pipHasFrame) {
+                s.pushImage(px, py, kPipW, kPipH, reinterpret_cast<const lgfx::swap565_t*>(_pipBuf));
+            } else {
+                s.fillRect(px, py, kPipW, kPipH, s.color565(12, 18, 32));
+                s.setTextSize(1);
+                s.setTextColor(s.color565(160, 190, 220));
+                s.setCursor(px + 8, py + 20);
+                s.print("WAIT CAM");
+            }
             if (_faceLockedUi) {
                 int bx0 = px + (sample.box[0] * kPipW) / 160;
                 int by0 = py + (sample.box[1] * kPipH) / 120;
@@ -1506,14 +1556,26 @@ private:
                     s.fillCircle(rx, ry, 2, s.color565(56, 255, 110));
                 }
             }
+            const char* diagStr = "SCANNING";
+            switch (_diagCode) {
+                case DIAG_INIT:      diagStr = "INIT...";  break;
+                case DIAG_LOADING:   diagStr = "LOAD AI";  break;
+                case DIAG_TASK_FAIL: diagStr = "TASK ERR"; break;
+                case DIAG_MSR_FAIL:  diagStr = "MSR ERR";  break;
+                case DIAG_MNP_FAIL:  diagStr = "MNP ERR";  break;
+                case DIAG_NO_FB:     diagStr = "NO FRAME"; break;
+                case DIAG_RUNNING:   diagStr = _faceLockedUi ? "LOCKED" : "SCANNING"; break;
+            }
             s.setTextSize(1);
             s.setTextColor(s.color565(190, 235, 255));
-            s.setCursor(px + kPipW + 6, py + 8);
+            s.setCursor(px + kPipW + 6, py + 4);
             s.printf("EYE %+.1f %+.1f", _eyeX, _eyeY);
-            s.setCursor(px + kPipW + 6, py + 20);
-            s.printf("Z:%.1f  %.0fHz", _eyeZ, _trackHz);
-            s.setCursor(px + kPipW + 6, py + 32);
-            s.printf(_faceLockedUi ? "LOCKED" : "SCANNING...");
+            s.setCursor(px + kPipW + 6, py + 16);
+            s.printf("Z:%.1f %.0fHz", _eyeZ, _trackHz);
+            s.setCursor(px + kPipW + 6, py + 28);
+            s.printf("F:%lu C:%u", static_cast<unsigned long>(_camFrames), static_cast<unsigned>(_lastCandCount));
+            s.setCursor(px + kPipW + 6, py + 40);
+            s.print(diagStr);
         }
 
         // 5. Minimal HUD: eye-lock status dot top-left + FPS top-right

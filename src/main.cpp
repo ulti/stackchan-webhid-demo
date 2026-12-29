@@ -1772,7 +1772,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan v0.9.0", 3000);
+    setSpeech("StackChan v0.9.1", 3000);
 }
 
 void loop() {
@@ -1869,11 +1869,11 @@ void loop() {
     updateManualPosePress(now);
     updateLeds(now);
 
-    // Frame-paced rendering: 60 Hz (16667 us) in Viz/Xmas/3D Globe Modes, ~30 Hz in Face/Combo Mode
+    // Frame-paced rendering: 60 Hz in Viz/Xmas, ~33 Hz in Face/Combo/3D Globe (leaves clean PSRAM DMA headroom for GC0308 + esp-dl)
     static uint32_t lastFrameUs = 0;
     static uint32_t fpsCount = 0;
     static uint32_t fpsWindowMs = 0;
-    const uint32_t framePeriodUs = (sScreenMode == 1 || sScreenMode == 3 || sScreenMode == 6) ? 16667u : 33333u;
+    const uint32_t framePeriodUs = (sScreenMode == 1 || sScreenMode == 3) ? 16667u : 30000u;
 
     if (nowUs - lastFrameUs >= framePeriodUs) {
         lastFrameUs = nowUs;
