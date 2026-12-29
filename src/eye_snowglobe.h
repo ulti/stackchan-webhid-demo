@@ -561,7 +561,11 @@ private:
             {{8, 8, 9, 9, {{16, 16}, {32, 32}}},
              {16, 16, 9, 9, {{64, 64}, {128, 128}}}});
 
+        // NOTE: _msrModel->minimize() calls ModuleCreator::get_instance()->clear()!
+        // Re-register PRelu (and built-ins) right before loading MNP!
         gEyeBreadcrumb = 0x6114;
+        creator->register_dl_modules();
+        creator->register_module("PRelu", dl::module::PRelu::deserialize);
         _mnpModel = new dl::Model(
             reinterpret_cast<const char*>(g_mnp_face_model_espdl),
             fbs::MODEL_LOCATION_IN_FLASH_RODATA,
