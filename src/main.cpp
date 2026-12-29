@@ -28,6 +28,10 @@ uint32_t tud_vendor_n_read(uint8_t idx, void* buffer, uint32_t bufsize);
 #include "security_cam.h"
 #include "video_call.h"
 #include "party_horn.h"
+#include <esp_system.h>
+RTC_NOINIT_ATTR volatile uint32_t gEyeBreadcrumb;
+static uint32_t sPrevCrashBc = 0;
+static esp_reset_reason_t sResetReason = ESP_RST_UNKNOWN;
 #include "eye_snowglobe.h"
 
 using namespace sc_hid;
@@ -1716,6 +1720,9 @@ static void pollVendorUsb() {
 // Setup & Loop
 // ============================================================================
 void setup() {
+    sResetReason = esp_reset_reason();
+    sPrevCrashBc = gEyeBreadcrumb;
+    gEyeBreadcrumb = 0;
     sOutQueue = xQueueCreate(16, sizeof(OutPacket));
     sI2sMutex = xSemaphoreCreateMutex();
     sPcmRing  = static_cast<int16_t*>(ps_calloc(kPcmRingSlots * kPcmChunkSamples, sizeof(int16_t)));
@@ -1776,7 +1783,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan v0.9.2", 3000);
+    setSpeech("StackChan v0.9.3", 3000);
 }
 
 void loop() {
@@ -1888,6 +1895,12 @@ void loop() {
         } else if (sScreenMode == 3) {
             sXmas.drawFrame(sLufs.lufs(), sLufs.energy(), sMeasuredFps,
                             sAxF, sAyF, sAzF, sGxF, sGyF, sGzF, now);
+            if (now < 20000 && sResetReason != ESP_RST_POWERON && sResetReason != ESP_RST_SW && sResetReason != ESP_RST_EXT) {
+                M5StackChan.Display().setTextSize(1);
+                M5StackChan.Display().setTextColor(0xF8A4, 0x0000);
+                M5StackChan.Display().setCursor(6, 8);
+                M5StackChan.Display().printf("RST:%d BC:%04lX", static_cast<int>(sResetReason), static_cast<unsigned long>(sPrevCrashBc));
+            }
         } else if (sScreenMode == 1) {
             sViz.drawVisualizerFrame(sAxF, sAyF, sAzF, sSpectrum, sMeasuredFps,
                                      sBleSerial.isConnected(), (bool)USB,

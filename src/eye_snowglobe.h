@@ -6,7 +6,6 @@
 #include <esp_camera.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
-#include <freertos/idf_additions.h>
 #include <esp_heap_caps.h>
 #include <algorithm>
 #include <cmath>
@@ -27,6 +26,7 @@ extern const uint8_t g_msr_face_model_espdl[];
 extern const uint8_t g_mnp_face_model_espdl[];
 int SCCB_Deinit(void);
 }
+extern volatile uint32_t gEyeBreadcrumb;
 
 // ============================================================================
 // Mode 6: Eye-Tracked Off-Axis 3D Snow Globe for M5Stack StackChan (CoreS3)
@@ -158,11 +158,13 @@ public:
         }
 
         // 1. Hand GPIO 12/11 I2C bus briefly to esp_camera SCCB to init GC0308
+        gEyeBreadcrumb = 0x6001;
         M5.In_I2C.release();
         delay(15);
 
         camera_config_t cfg = buildCameraConfig();
         _lastInitErr = esp_camera_init(&cfg);
+        gEyeBreadcrumb = 0x6002;
         if (_lastInitErr == ESP_OK) {
             _camRunning = true;
             sensor_t* s = esp_camera_sensor_get();
@@ -177,18 +179,20 @@ public:
                 if (f) esp_camera_fb_return(f);
             }
             // Release SCCB I2C master immediately while keeping DVP DMA running!
+            gEyeBreadcrumb = 0x6003;
             SCCB_Deinit();
             delay(5);
+            gEyeBreadcrumb = 0x6004;
             M5.In_I2C.begin();
             delay(10);
 
-            // Launch Core 0 face & eye landmark tracking task with 16 KB stack in PSRAM (zero internal DRAM pressure!)
+            // Launch Core 0 face & eye landmark tracking task on standard internal DRAM stack (8 KB)
+            gEyeBreadcrumb = 0x6005;
             _taskStopReq = false;
             _taskRunning = true;
             _diagCode = DIAG_LOADING;
-            BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
-                trackTaskEntry, "eye_track", 16384, this, 1, &_taskHandle, 0,
-                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            BaseType_t ok = xTaskCreatePinnedToCore(
+                trackTaskEntry, "eye_track", 8192, this, 1, &_taskHandle, 0);
             if (ok != pdPASS) {
                 _taskRunning = false;
                 _taskHandle = nullptr;
@@ -469,6 +473,7 @@ private:
         if (_modelsFailed) return false;
 
         // Match Espressif human_face_detect: max_internal_size=0 (100% PSRAM, zero internal DRAM pressure!)
+        gEyeBreadcrumb = 0x6011;
         _msrModel = new dl::Model(
             reinterpret_cast<const char*>(g_msr_face_model_espdl),
             fbs::MODEL_LOCATION_IN_FLASH_RODATA,
@@ -476,11 +481,12 @@ private:
             dl::MEMORY_MANAGER_GREEDY,
             nullptr,
             true);
-        if (!_msrModel || !_msrModel->get_fbs_model()) {
+        if (!_msrModel || !_msrModel->get_fbs_model() || !_msrModel->get_input() || !_msrModel->get_output("score0")) {
             _modelsFailed = true;
             _diagCode = DIAG_MSR_FAIL;
             return false;
         }
+        gEyeBreadcrumb = 0x6012;
         _msrModel->minimize();
         _msrPre = new dl::image::ImagePreprocessor(_msrModel, {0, 0, 0}, {1, 1, 1}, true);
         _msrPost = new dl::detect::MSRPostprocessor(
@@ -488,6 +494,7 @@ private:
             {{8, 8, 9, 9, {{16, 16}, {32, 32}}},
              {16, 16, 9, 9, {{64, 64}, {128, 128}}}});
 
+        gEyeBreadcrumb = 0x6013;
         _mnpModel = new dl::Model(
             reinterpret_cast<const char*>(g_mnp_face_model_espdl),
             fbs::MODEL_LOCATION_IN_FLASH_RODATA,
@@ -495,11 +502,12 @@ private:
             dl::MEMORY_MANAGER_GREEDY,
             nullptr,
             true);
-        if (!_mnpModel || !_mnpModel->get_fbs_model()) {
+        if (!_mnpModel || !_mnpModel->get_fbs_model() || !_mnpModel->get_input() || !_mnpModel->get_output("score")) {
             _modelsFailed = true;
             _diagCode = DIAG_MNP_FAIL;
             return false;
         }
+        gEyeBreadcrumb = 0x6014;
         _mnpModel->minimize();
         _mnpPre = new dl::image::ImagePreprocessor(_mnpModel, {0, 0, 0}, {1, 1, 1}, true);
         _mnpPost = new dl::detect::MNPPostprocessor(
@@ -513,10 +521,11 @@ private:
         auto* self = static_cast<EyeTrackSnowglobeController*>(arg);
         self->trackTaskLoop();
         self->_taskRunning = false;
-        vTaskDeleteWithCaps(nullptr);
+        vTaskDelete(nullptr);
     }
 
     void trackTaskLoop() {
+        gEyeBreadcrumb = 0x6010;
         bool modelsOk = ensureModelsLoaded();
         if (modelsOk) {
             _diagCode = DIAG_RUNNING;
@@ -529,6 +538,7 @@ private:
         float curHz = 0.0f;
 
         while (!_taskStopReq) {
+            gEyeBreadcrumb = 0x6020;
             camera_fb_t* fb = esp_camera_fb_get();
             if (!fb) {
                 if (_camFrames == 0) _diagCode = DIAG_NO_FB;
@@ -566,11 +576,13 @@ private:
             img.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB565BE;
 
             // Stage 1: MSR coarse face region proposals
+            gEyeBreadcrumb = 0x6021;
             _msrPost->clear_result();
             _msrPre->preprocess(img);
+            gEyeBreadcrumb = 0x6022;
             _msrModel->run();
+            gEyeBreadcrumb = 0x6023;
             _msrPost->postprocess();
-            _msrPost->nms();
             auto& candidates = _msrPost->get_result(img.width, img.height);
             _lastCandCount = static_cast<uint8_t>(candidates.size());
 
@@ -584,26 +596,34 @@ private:
                 int ran = 0;
                 for (auto& cand : candidates) {
                     if (ran >= 2) break;
+                    if (cand.box.size() < 4) continue;
                     int cx = (cand.box[0] + cand.box[2]) >> 1;
                     int cy = (cand.box[1] + cand.box[3]) >> 1;
                     int side = std::max(cand.box[2] - cand.box[0], cand.box[3] - cand.box[1]);
                     if (side < 14) continue;
-                    std::vector<int> sqBox(4);
-                    sqBox[0] = cx - (side >> 1);
-                    sqBox[1] = cy - (side >> 1);
-                    sqBox[2] = sqBox[0] + side;
-                    sqBox[3] = sqBox[1] + side;
-                    sqBox[0] = DL_CLIP(sqBox[0], 0, img.width - 1);
-                    sqBox[1] = DL_CLIP(sqBox[1], 0, img.height - 1);
-                    sqBox[2] = DL_CLIP(sqBox[2], 0, img.width - 1);
-                    sqBox[3] = DL_CLIP(sqBox[3], 0, img.height - 1);
+                    int x0 = cx - (side >> 1);
+                    int y0 = cy - (side >> 1);
+                    int x1 = x0 + side;
+                    int y1 = y0 + side;
+                    if (x0 < 0) x0 = 0;
+                    if (y0 < 0) y0 = 0;
+                    if (x1 > static_cast<int>(img.width) - 1) x1 = static_cast<int>(img.width) - 1;
+                    if (y1 > static_cast<int>(img.height) - 1) y1 = static_cast<int>(img.height) - 1;
+                    if (x1 - x0 < 12 || y1 - y0 < 12) continue;
 
+                    std::vector<int> sqBox = {x0, y0, x1, y1};
+                    gEyeBreadcrumb = 0x6024;
                     _mnpPre->preprocess(img, sqBox);
+                    gEyeBreadcrumb = 0x6025;
                     _mnpModel->run();
+                    gEyeBreadcrumb = 0x6026;
                     _mnpPost->postprocess();
                     ran++;
                 }
-                _mnpPost->nms();
+                if (ran > 0) {
+                    _mnpPost->nms();
+                }
+                gEyeBreadcrumb = 0x6027;
                 auto& faces = _mnpPost->get_result(img.width, img.height);
 
                 // Select best face (largest area * score, with gentle preference for previously tracked face)
