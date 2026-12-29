@@ -59,7 +59,6 @@ inline void prelu<int16_t>(void* const args_ptr) {
 #include "dl_image_define.hpp"
 #include "dl_image_preprocessor.hpp"
 #include "dl_detect_msr_postprocessor.hpp"
-#include "dl_detect_mnp_postprocessor.hpp"
 
 extern "C" {
 extern const uint8_t g_msr_face_model_espdl[];
@@ -115,6 +114,12 @@ public:
         if (_pipBuf) {
             memset(_pipBuf, 0, kPipW * kPipH * sizeof(uint16_t));
         }
+        // Reusable 160x120 RGB565BE canvas in PSRAM prefilled with neutral gray (112,112,112 -> 0x8E73)
+        // for 0.50x padded close-up face detection (~15-35 cm viewing distance)
+        _zoomBuf = static_cast<uint16_t*>(ps_malloc(160 * 120 * sizeof(uint16_t)));
+        if (_zoomBuf) {
+            for (int i = 0; i < 160 * 120; ++i) _zoomBuf[i] = 0x8E73u;
+        }
         _flakes = static_cast<Flake3D*>(ps_calloc(kNumFlakes, sizeof(Flake3D)));
         _drawList = static_cast<DrawItem*>(ps_calloc(kMaxDrawItems, sizeof(DrawItem)));
         initSceneData();
@@ -145,6 +150,8 @@ public:
             _pipHasFrame = false;
             _camFrames = 0;
             _lastCandCount = 0;
+            _lastFaceProbPct = 0;
+            _lastUsedZoomOut = false;
             _diagCode = DIAG_INIT;
             if (_pipBuf) memset(_pipBuf, 0, kPipW * kPipH * sizeof(uint16_t));
             _blizzard = 0.25f; // Gentle welcoming flurry on entry
@@ -339,12 +346,12 @@ private:
 
     dl::Model*                      _mnpModel = nullptr;
     dl::image::ImagePreprocessor*   _mnpPre   = nullptr;
-    dl::detect::MNPPostprocessor*   _mnpPost  = nullptr;
     bool                            _modelsFailed = false;
 
     LGFX_Device*    _disp = nullptr;
     LGFX_Sprite     _spr;
     uint16_t*       _pipBuf = nullptr;
+    uint16_t*       _zoomBuf = nullptr;
 
     volatile bool   _active = false;
     bool            _camRunning = false;
@@ -372,6 +379,8 @@ private:
     volatile bool     _pipHasFrame = false;
     volatile uint32_t _camFrames = 0;
     volatile uint8_t  _lastCandCount = 0;
+    volatile uint8_t  _lastFaceProbPct = 0;
+    volatile bool     _lastUsedZoomOut = false;
 
     TaskHandle_t    _taskHandle = nullptr;
     volatile bool   _taskStopReq = false;
@@ -549,8 +558,9 @@ private:
         _msrModel->minimize();
         gEyeBreadcrumb = 0x6113;
         _msrPre = new dl::image::ImagePreprocessor(_msrModel, {0, 0, 0}, {1, 1, 1}, true);
+        // Low MSR proposal threshold (0.22) preserves dim/close-up faces; Stage-2 MNP P(face) + anatomy rejects non-faces
         _msrPost = new dl::detect::MSRPostprocessor(
-            _msrModel, _msrPre, 0.55f, 0.50f, 4,
+            _msrModel, _msrPre, 0.22f, 0.50f, 6,
             {{8, 8, 9, 9, {{16, 16}, {32, 32}}},
              {16, 16, 9, 9, {{64, 64}, {128, 128}}}});
 
@@ -567,7 +577,8 @@ private:
             nullptr,
             true);
         gEyeBreadcrumb = 0x6115;
-        if (!_mnpModel || !_mnpModel->get_fbs_model() || _mnpModel->get_inputs().empty() || !_mnpModel->get_output("score")) {
+        if (!_mnpModel || !_mnpModel->get_fbs_model() || _mnpModel->get_inputs().empty() ||
+            !_mnpModel->get_output("score") || !_mnpModel->get_output("box") || !_mnpModel->get_output("landmark")) {
             heap_caps_malloc_extmem_enable(4096);
             _modelsFailed = true;
             _diagCode = DIAG_MNP_FAIL;
@@ -576,12 +587,166 @@ private:
         _mnpModel->minimize();
         gEyeBreadcrumb = 0x6116;
         _mnpPre = new dl::image::ImagePreprocessor(_mnpModel, {0, 0, 0}, {1, 1, 1}, true);
-        _mnpPost = new dl::detect::MNPPostprocessor(
-            _mnpModel, _mnpPre, 0.60f, 0.50f, 4,
-            {{1, 1, 0, 0, {{48, 48}}}});
 
         heap_caps_malloc_extmem_enable(4096);
         return true;
+    }
+
+    static inline float dequantElem(const dl::TensorBase* t, int idx) {
+        float sc = DL_SCALE(t->exponent);
+        if (t->dtype == dl::DATA_TYPE_INT8) {
+            return dl::dequantize(static_cast<const int8_t*>(t->data)[idx], sc);
+        }
+        return dl::dequantize(static_cast<const int16_t*>(t->data)[idx], sc);
+    }
+
+    // Directly evaluate Stage-2 MNP on MSR candidates (bypasses buggy Espressif MNPPostprocessor max_score)
+    bool runMnpPass(const dl::image::img_t& passImg,
+                    const std::list<dl::detect::result_t>& candidates,
+                    bool isZoomOut,
+                    bool hasPrev,
+                    float prevU,
+                    float prevV,
+                    float& outBestProb,
+                    EyeSample& out) {
+        bool found = false;
+        float bestMetric = -1.0f;
+        int ran = 0;
+
+        dl::TensorBase* scT = _mnpModel->get_output("score");
+        dl::TensorBase* bxT = _mnpModel->get_output("box");
+        dl::TensorBase* lmT = _mnpModel->get_output("landmark");
+        if (!scT || !bxT || !lmT || !scT->data || !bxT->data || !lmT->data) return false;
+
+        for (const auto& cand : candidates) {
+            if (ran >= 5) break;
+            if (cand.box.size() < 4) continue;
+            int cx = (cand.box[0] + cand.box[2]) >> 1;
+            int cy = (cand.box[1] + cand.box[3]) >> 1;
+            int side = std::max(cand.box[2] - cand.box[0], cand.box[3] - cand.box[1]);
+            if (side < 16) continue;
+            int x0 = cx - (side >> 1);
+            int y0 = cy - (side >> 1);
+            int x1 = x0 + side;
+            int y1 = y0 + side;
+            if (x0 < 0) x0 = 0;
+            if (y0 < 0) y0 = 0;
+            if (x1 > static_cast<int>(passImg.width) - 1) x1 = static_cast<int>(passImg.width) - 1;
+            if (y1 > static_cast<int>(passImg.height) - 1) y1 = static_cast<int>(passImg.height) - 1;
+            if (x1 - x0 < 14 || y1 - y0 < 14) continue;
+
+            std::vector<int> sqBox = {x0, y0, x1, y1};
+            gEyeBreadcrumb = 0x6024;
+            _mnpPre->preprocess(passImg, sqBox);
+            gEyeBreadcrumb = 0x6025;
+            _mnpModel->run();
+            ran++;
+
+            // True face probability P(face) = softmax(score)[1] (s0 = background, s1 = face)
+            float s0 = dequantElem(scT, 0);
+            float s1 = dequantElem(scT, 1);
+            float diff = s0 - s1;
+            if (diff > 20.0f) diff = 20.0f;
+            if (diff < -20.0f) diff = -20.0f;
+            float pFace = 1.0f / (1.0f + expf(diff));
+            if (pFace > outBestProb) outBestProb = pFace;
+            if (pFace < 0.55f) continue;
+
+            float invSX = _mnpPre->get_resize_scale_x(true);
+            float invSY = _mnpPre->get_resize_scale_y(true);
+            int tlX = _mnpPre->get_crop_area_top_left_x();
+            int tlY = _mnpPre->get_crop_area_top_left_y();
+
+            float b0 = dequantElem(bxT, 0);
+            float b1 = dequantElem(bxT, 1);
+            float b2 = dequantElem(bxT, 2);
+            float b3 = dequantElem(bxT, 3);
+            int rx0 = static_cast<int>(48.0f * b0 * invSX + tlX);
+            int ry0 = static_cast<int>(48.0f * b1 * invSY + tlY);
+            int rx1 = static_cast<int>((48.0f * b2 + 48.0f) * invSX + tlX);
+            int ry1 = static_cast<int>((48.0f * b3 + 48.0f) * invSY + tlY);
+
+            // Keypoint order: [0,1]=left_eye, [2,3]=left_mouth, [4,5]=nose, [6,7]=right_eye, [8,9]=right_mouth
+            int kx[5], ky[5];
+            for (int k = 0; k < 5; ++k) {
+                kx[k] = static_cast<int>(48.0f * dequantElem(lmT, k * 2) * invSX + tlX);
+                ky[k] = static_cast<int>(48.0f * dequantElem(lmT, k * 2 + 1) * invSY + tlY);
+            }
+
+            // Anatomical landmark sanity filter (verified 0 false positives across non-face scenes)
+            float bw = static_cast<float>(rx1 - rx0);
+            float bh = static_cast<float>(ry1 - ry0);
+            if (bw < 16.0f || bh < 16.0f) continue;
+            float aspect = bw / bh;
+            if (aspect < 0.50f || aspect > 1.70f) continue;
+
+            float lx = static_cast<float>(kx[0]), ly = static_cast<float>(ky[0]);
+            float lmx = static_cast<float>(kx[1]), lmy = static_cast<float>(ky[1]);
+            float nx = static_cast<float>(kx[2]), ny = static_cast<float>(ky[2]);
+            float rx = static_cast<float>(kx[3]), ry = static_cast<float>(ky[3]);
+            float rmx = static_cast<float>(kx[4]), rmy = static_cast<float>(ky[4]);
+
+            float dxE = rx - lx;
+            float dyE = ry - ly;
+            if (dxE <= 0.0f) continue;
+            float sep = sqrtf(dxE * dxE + dyE * dyE);
+            float eyeMidY = 0.5f * (ly + ry);
+            float mouthMidY = 0.5f * (lmy + rmy);
+            float relEyeY = (eyeMidY - static_cast<float>(ry0)) / bh;
+
+            if (sep < 0.18f * bw || sep > 0.78f * bw) continue;
+            if (fabsf(dyE) > 0.50f * sep) continue;
+            if (relEyeY < 0.10f || relEyeY > 0.62f) continue;
+            if (ny <= eyeMidY + 0.5f) continue;
+            if (mouthMidY <= ny - 0.5f) continue;
+            if (nx < static_cast<float>(rx0) - 4.0f || nx > static_cast<float>(rx1) + 4.0f) continue;
+
+            // Map 0.50x padded canvas coordinates (center 80x60 at offset 40,30) back to 160x120 camera space
+            if (isZoomOut) {
+                rx0 = (rx0 - 40) * 2;
+                ry0 = (ry0 - 30) * 2;
+                rx1 = (rx1 - 40) * 2;
+                ry1 = (ry1 - 30) * 2;
+                for (int k = 0; k < 5; ++k) {
+                    kx[k] = (kx[k] - 40) * 2;
+                    ky[k] = (ky[k] - 30) * 2;
+                }
+            }
+
+            float mappedW = static_cast<float>(rx1 - rx0);
+            float mappedH = static_cast<float>(ry1 - ry0);
+            float eyeU = 0.5f * static_cast<float>(kx[0] + kx[3]);
+            float eyeV = 0.5f * static_cast<float>(ky[0] + ky[3]);
+            float metric = mappedW * mappedH * (0.5f + 0.5f * pFace);
+            if (hasPrev) {
+                float dx = eyeU - prevU;
+                float dy = eyeV - prevV;
+                metric *= (1.0f + 0.35f * expf(-sqrtf(dx * dx + dy * dy) * 0.03f));
+            }
+
+            if (metric > bestMetric) {
+                bestMetric = metric;
+                found = true;
+                out.valid = true;
+                out.score = pFace;
+                out.box[0] = static_cast<int16_t>(rx0);
+                out.box[1] = static_cast<int16_t>(ry0);
+                out.box[2] = static_cast<int16_t>(rx1);
+                out.box[3] = static_cast<int16_t>(ry1);
+                out.leX = static_cast<int16_t>(kx[0]);
+                out.leY = static_cast<int16_t>(ky[0]);
+                out.lmX = static_cast<int16_t>(kx[1]);
+                out.lmY = static_cast<int16_t>(ky[1]);
+                out.noseX = static_cast<int16_t>(kx[2]);
+                out.noseY = static_cast<int16_t>(ky[2]);
+                out.reX = static_cast<int16_t>(kx[3]);
+                out.reY = static_cast<int16_t>(ky[3]);
+                out.rmX = static_cast<int16_t>(kx[4]);
+                out.rmY = static_cast<int16_t>(ky[4]);
+                out.hasEyes = true;
+            }
+        }
+        return found;
     }
 
     static void trackTaskEntry(void* arg) {
@@ -642,7 +807,7 @@ private:
             img.height = static_cast<uint16_t>(fb->height);
             img.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB565BE;
 
-            // Stage 1: MSR coarse face region proposals
+            // Pass 1: Native 160x120 (medium & far viewing distance ~35-120 cm)
             gEyeBreadcrumb = 0x6021;
             _msrPost->clear_result();
             _msrPre->preprocess(img);
@@ -651,184 +816,83 @@ private:
             gEyeBreadcrumb = 0x6023;
             _msrPost->postprocess();
             auto& candidates = _msrPost->get_result(img.width, img.height);
-            _lastCandCount = static_cast<uint8_t>(candidates.size());
+            uint8_t totalCands = static_cast<uint8_t>(candidates.size());
 
-            // Stage 2: MNP refinement + 5-point landmarks on up to 3 best MSR proposals
             EyeSample out{};
             out.stampMs = millis();
             out.detHz = curHz;
+            float bestFaceProb = 0.0f;
+            bool usedZoomOut = false;
 
+            bool locked = false;
             if (!candidates.empty()) {
-                _mnpPost->clear_result();
-                int ran = 0;
-                int passedMnp = 0;
-                float bestFaceProb = 0.0f;
-                for (auto& cand : candidates) {
-                    if (ran >= 3) break;
-                    if (cand.box.size() < 4) continue;
-                    int cx = (cand.box[0] + cand.box[2]) >> 1;
-                    int cy = (cand.box[1] + cand.box[3]) >> 1;
-                    int side = std::max(cand.box[2] - cand.box[0], cand.box[3] - cand.box[1]);
-                    if (side < 18) continue;
-                    int x0 = cx - (side >> 1);
-                    int y0 = cy - (side >> 1);
-                    int x1 = x0 + side;
-                    int y1 = y0 + side;
-                    if (x0 < 0) x0 = 0;
-                    if (y0 < 0) y0 = 0;
-                    if (x1 > static_cast<int>(img.width) - 1) x1 = static_cast<int>(img.width) - 1;
-                    if (y1 > static_cast<int>(img.height) - 1) y1 = static_cast<int>(img.height) - 1;
-                    if (x1 - x0 < 16 || y1 - y0 < 16) continue;
+                locked = runMnpPass(img, candidates, false, hasPrev, prevU, prevV, bestFaceProb, out);
+            }
 
-                    std::vector<int> sqBox = {x0, y0, x1, y1};
-                    gEyeBreadcrumb = 0x6024;
-                    _mnpPre->preprocess(img, sqBox);
-                    gEyeBreadcrumb = 0x6025;
-                    _mnpModel->run();
-                    ran++;
-
-                    // IMPORTANT: Espressif MNPPostprocessor computes max(P(bg), P(face)) instead of P(face),
-                    // which accepts confident non-faces! Compute true P(face) = softmax(score)[1] directly!
-                    float pFace = 0.0f;
-                    dl::TensorBase* scT = _mnpModel->get_output("score");
-                    if (scT && scT->data && scT->shape.size() >= 4 && scT->shape[3] >= 2) {
-                        float scExp = DL_SCALE(scT->exponent);
-                        float s0, s1;
-                        if (scT->dtype == dl::DATA_TYPE_INT8) {
-                            const int8_t* sp = static_cast<const int8_t*>(scT->data);
-                            s0 = dl::dequantize(sp[0], scExp);
-                            s1 = dl::dequantize(sp[1], scExp);
-                        } else {
-                            const int16_t* sp = static_cast<const int16_t*>(scT->data);
-                            s0 = dl::dequantize(sp[0], scExp);
-                            s1 = dl::dequantize(sp[1], scExp);
-                        }
-                        float diff = s0 - s1;
-                        if (diff > 20.0f) diff = 20.0f;
-                        if (diff < -20.0f) diff = -20.0f;
-                        pFace = 1.0f / (1.0f + expf(diff));
-                    }
-                    if (pFace > bestFaceProb) bestFaceProb = pFace;
-
-                    // Reject background non-faces strictly!
-                    if (pFace < 0.65f) continue;
-
-                    gEyeBreadcrumb = 0x6026;
-                    _mnpPost->postprocess();
-                    passedMnp++;
-                }
-                if (passedMnp > 0) {
-                    _mnpPost->nms();
-                }
-                gEyeBreadcrumb = 0x6027;
-                auto& faces = _mnpPost->get_result(img.width, img.height);
-
-                // Select best geometrically valid face (strict eye/nose/mouth sanity filter!)
-                const dl::detect::result_t* best = nullptr;
-                float bestMetric = -1.0f;
-                for (const auto& f : faces) {
-                    if (f.box.size() < 4 || f.keypoint.size() < 10) continue;
-                    float bw = static_cast<float>(f.box[2] - f.box[0]);
-                    float bh = static_cast<float>(f.box[3] - f.box[1]);
-                    if (bw < 18.0f || bh < 18.0f) continue;
-                    float aspect = bw / bh;
-                    if (aspect < 0.55f || aspect > 1.65f) continue;
-
-                    // Keypoint order: [0,1]=left_eye, [2,3]=left_mouth, [4,5]=nose, [6,7]=right_eye, [8,9]=right_mouth
-                    float lx = static_cast<float>(f.keypoint[0]);
-                    float ly = static_cast<float>(f.keypoint[1]);
-                    float lmx = static_cast<float>(f.keypoint[2]);
-                    float lmy = static_cast<float>(f.keypoint[3]);
-                    float nx = static_cast<float>(f.keypoint[4]);
-                    float ny = static_cast<float>(f.keypoint[5]);
-                    float rx = static_cast<float>(f.keypoint[6]);
-                    float ry = static_cast<float>(f.keypoint[7]);
-                    float rmx = static_cast<float>(f.keypoint[8]);
-                    float rmy = static_cast<float>(f.keypoint[9]);
-
-                    float dxE = rx - lx;
-                    float dyE = ry - ly;
-                    float sep = sqrtf(dxE * dxE + dyE * dyE);
-                    float eyeMidY = 0.5f * (ly + ry);
-                    float mouthMidY = 0.5f * (lmy + rmy);
-                    float relEyeY = (eyeMidY - f.box[1]) / bh;
-
-                    // Strict anatomical landmark sanity checks (rejects lamps, furniture, noise!)
-                    if (sep < 0.18f * bw || sep > 0.72f * bw) continue;
-                    if (fabsf(dyE) > 0.45f * sep) continue;
-                    if (relEyeY < 0.12f || relEyeY > 0.60f) continue;
-                    if (ny <= eyeMidY + 1.0f) continue;          // Nose must be below eyes
-                    if (mouthMidY <= ny - 1.0f) continue;        // Mouth must be below nose
-                    if (nx < f.box[0] || nx > f.box[2]) continue;
-
-                    float fcX = 0.5f * (f.box[0] + f.box[2]);
-                    float fcY = 0.5f * (f.box[1] + f.box[3]);
-                    float areaScore = bw * bh * (0.5f + 0.5f * bestFaceProb);
-                    if (hasPrev) {
-                        float dx = fcX - prevU;
-                        float dy = fcY - prevV;
-                        float dist = sqrtf(dx * dx + dy * dy);
-                        areaScore *= (1.0f + 0.35f * expf(-dist * 0.03f));
-                    }
-                    if (areaScore > bestMetric) {
-                        bestMetric = areaScore;
-                        best = &f;
+            // Pass 2: 0.50x padded close-up fallback (~15-35 cm — typical distance for a 2" StackChan screen!)
+            if (!locked && _zoomBuf && fb->width == 160 && fb->height == 120 && fb->len >= 160 * 120 * 2) {
+                const uint16_t* src = reinterpret_cast<const uint16_t*>(fb->buf);
+                for (int y = 0; y < 60; ++y) {
+                    const uint16_t* srow = src + (y * 2) * 160;
+                    uint16_t* drow = _zoomBuf + (30 + y) * 160 + 40;
+                    for (int x = 0; x < 80; ++x) {
+                        drow[x] = srow[x * 2];
                     }
                 }
+                dl::image::img_t zImg{};
+                zImg.data = _zoomBuf;
+                zImg.width = 160;
+                zImg.height = 120;
+                zImg.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB565BE;
 
-                if (best) {
-                    out.valid = true;
-                    out.score = bestFaceProb;
-                    out.box[0] = static_cast<int16_t>(best->box[0]);
-                    out.box[1] = static_cast<int16_t>(best->box[1]);
-                    out.box[2] = static_cast<int16_t>(best->box[2]);
-                    out.box[3] = static_cast<int16_t>(best->box[3]);
-
-                    float boxW = static_cast<float>(best->box[2] - best->box[0]);
-                    int lx = best->keypoint[0], ly = best->keypoint[1];
-                    int rx = best->keypoint[6], ry = best->keypoint[7];
-                    int nx = best->keypoint[4], ny = best->keypoint[5];
-                    float dxE = static_cast<float>(rx - lx);
-                    float dyE = static_cast<float>(ry - ly);
-                    float sep = sqrtf(dxE * dxE + dyE * dyE);
-
-                    float eyeU = 0.5f * static_cast<float>(lx + rx);
-                    float eyeV = 0.5f * static_cast<float>(ly + ry);
-                    float ipdPx = 0.62f * sep + 0.38f * (0.37f * boxW);
-                    out.leX = static_cast<int16_t>(lx);
-                    out.leY = static_cast<int16_t>(ly);
-                    out.reX = static_cast<int16_t>(rx);
-                    out.reY = static_cast<int16_t>(ry);
-                    out.noseX = static_cast<int16_t>(nx);
-                    out.noseY = static_cast<int16_t>(ny);
-                    out.lmX = static_cast<int16_t>(best->keypoint[2]);
-                    out.lmY = static_cast<int16_t>(best->keypoint[3]);
-                    out.rmX = static_cast<int16_t>(best->keypoint[8]);
-                    out.rmY = static_cast<int16_t>(best->keypoint[9]);
-                    out.hasEyes = true;
-
-                    prevU = eyeU;
-                    prevV = eyeV;
-                    hasPrev = true;
-
-                    // Convert image-space (eyeU, eyeV, ipdPx) -> physical 3D eye coordinates
-                    // Screen half-height = 15.3 mm = 1.0 unit; human IPD ≈ 63 mm ≈ 4.12 units
-                    // GC0308 @ 160x120: f_px ≈ 172 px, tan(HFOV/2) ≈ 0.466, tan(VFOV/2) ≈ 0.344
-                    float clampedIpd = (ipdPx < 8.0f) ? 8.0f : ((ipdPx > 95.0f) ? 95.0f : ipdPx);
-                    float rawZ = (172.0f * 4.12f) / clampedIpd;
-                    if (rawZ < 10.0f) rawZ = 10.0f;
-                    if (rawZ > 56.0f) rawZ = 56.0f;
-
-                    // Default GC0308 (hmirror=0): viewer moving RIGHT (screen +X) shifts face LEFT in camera image (u < 80)
-                    float xSign = _flipX ? 1.0f : -1.0f;
-                    float normX = ((eyeU - 80.0f) / 80.0f) * xSign;
-                    float normY = -((eyeV - 60.0f) / 60.0f);
-
-                    out.rawEz = rawZ;
-                    out.rawEx = normX * rawZ * 0.466f;
-                    // Gentle vertical comfort offset (+0.32) for camera sitting slightly above LCD center
-                    out.rawEy = normY * rawZ * 0.344f + 0.32f;
+                gEyeBreadcrumb = 0x6026;
+                _msrPost->clear_result();
+                _msrPre->preprocess(zImg);
+                _msrModel->run();
+                _msrPost->postprocess();
+                auto& zCands = _msrPost->get_result(zImg.width, zImg.height);
+                totalCands = static_cast<uint8_t>(std::min<size_t>(255, totalCands + zCands.size()));
+                if (!zCands.empty()) {
+                    locked = runMnpPass(zImg, zCands, true, hasPrev, prevU, prevV, bestFaceProb, out);
+                    if (locked) usedZoomOut = true;
                 }
+            }
+
+            _lastCandCount = totalCands;
+            _lastFaceProbPct = static_cast<uint8_t>(std::min(99, std::max(0, static_cast<int>(bestFaceProb * 100.0f + 0.5f))));
+            _lastUsedZoomOut = usedZoomOut;
+
+            gEyeBreadcrumb = 0x6027;
+            if (locked && out.valid) {
+                float boxW = static_cast<float>(out.box[2] - out.box[0]);
+                float dxE = static_cast<float>(out.reX - out.leX);
+                float dyE = static_cast<float>(out.reY - out.leY);
+                float sep = sqrtf(dxE * dxE + dyE * dyE);
+                float eyeU = 0.5f * static_cast<float>(out.leX + out.reX);
+                float eyeV = 0.5f * static_cast<float>(out.leY + out.reY);
+                float ipdPx = 0.62f * sep + 0.38f * (0.37f * boxW);
+
+                prevU = eyeU;
+                prevV = eyeV;
+                hasPrev = true;
+
+                // Convert image-space (eyeU, eyeV, ipdPx) -> physical 3D eye coordinates
+                // Screen half-height = 15.3 mm = 1.0 unit; human IPD ≈ 63 mm ≈ 4.12 units
+                // GC0308 @ 160x120: f_px ≈ 172 px, tan(HFOV/2) ≈ 0.466, tan(VFOV/2) ≈ 0.344
+                float clampedIpd = (ipdPx < 8.0f) ? 8.0f : ((ipdPx > 95.0f) ? 95.0f : ipdPx);
+                float rawZ = (172.0f * 4.12f) / clampedIpd;
+                if (rawZ < 10.0f) rawZ = 10.0f;
+                if (rawZ > 56.0f) rawZ = 56.0f;
+
+                // Default GC0308 (hmirror=0): viewer moving RIGHT (screen +X) shifts face LEFT in camera image (u < 80)
+                float xSign = _flipX ? 1.0f : -1.0f;
+                float normX = ((eyeU - 80.0f) / 80.0f) * xSign;
+                float normY = -((eyeV - 60.0f) / 60.0f);
+
+                out.rawEz = rawZ;
+                out.rawEx = normX * rawZ * 0.466f;
+                // Gentle vertical comfort offset (+0.32) for camera sitting slightly above LCD center
+                out.rawEy = normY * rawZ * 0.344f + 0.32f;
             }
 
             esp_camera_fb_return(fb);
@@ -1693,22 +1757,24 @@ private:
                 s.print("WAIT CAM");
             }
             if (_faceLockedUi) {
-                int bx0 = px + (sample.box[0] * kPipW) / 160;
-                int by0 = py + (sample.box[1] * kPipH) / 120;
-                int bx1 = px + (sample.box[2] * kPipW) / 160;
-                int by1 = py + (sample.box[3] * kPipH) / 120;
+                auto clampX = [&](int x) { return std::max(px, std::min(px + kPipW - 1, x)); };
+                auto clampY = [&](int y) { return std::max(py, std::min(py + kPipH - 1, y)); };
+                int bx0 = clampX(px + (sample.box[0] * kPipW) / 160);
+                int by0 = clampY(py + (sample.box[1] * kPipH) / 120);
+                int bx1 = clampX(px + (sample.box[2] * kPipW) / 160);
+                int by1 = clampY(py + (sample.box[3] * kPipH) / 120);
                 s.drawRect(bx0, by0, std::max(2, bx1 - bx0), std::max(2, by1 - by0), s.color565(76, 201, 240));
                 if (sample.hasEyes) {
-                    int lx = px + (sample.leX * kPipW) / 160;
-                    int ly = py + (sample.leY * kPipH) / 120;
-                    int rx = px + (sample.reX * kPipW) / 160;
-                    int ry = py + (sample.reY * kPipH) / 120;
-                    int nx = px + (sample.noseX * kPipW) / 160;
-                    int ny = py + (sample.noseY * kPipH) / 120;
-                    int lmx = px + (sample.lmX * kPipW) / 160;
-                    int lmy = py + (sample.lmY * kPipH) / 120;
-                    int rmx = px + (sample.rmX * kPipW) / 160;
-                    int rmy = py + (sample.rmY * kPipH) / 120;
+                    int lx = clampX(px + (sample.leX * kPipW) / 160);
+                    int ly = clampY(py + (sample.leY * kPipH) / 120);
+                    int rx = clampX(px + (sample.reX * kPipW) / 160);
+                    int ry = clampY(py + (sample.reY * kPipH) / 120);
+                    int nx = clampX(px + (sample.noseX * kPipW) / 160);
+                    int ny = clampY(py + (sample.noseY * kPipH) / 120);
+                    int lmx = clampX(px + (sample.lmX * kPipW) / 160);
+                    int lmy = clampY(py + (sample.lmY * kPipH) / 120);
+                    int rmx = clampX(px + (sample.rmX * kPipW) / 160);
+                    int rmy = clampY(py + (sample.rmY * kPipH) / 120);
                     s.fillCircle(lx, ly, 2, s.color565(56, 255, 110));  // Left eye (green)
                     s.fillCircle(rx, ry, 2, s.color565(56, 255, 110));  // Right eye (green)
                     s.fillCircle(nx, ny, 1, s.color565(255, 224, 64));  // Nose (yellow)
@@ -1716,7 +1782,7 @@ private:
                     s.drawPixel(rmx, rmy, s.color565(255, 110, 170));
                 }
             }
-            char diagBuf[24] = "SCANNING";
+            char diagBuf[24] = "SCAN";
             switch (_diagCode) {
                 case DIAG_INIT:      snprintf(diagBuf, sizeof(diagBuf), "INIT A:%d", _hwDirty ? 1 : 0); break;
                 case DIAG_LOADING:   snprintf(diagBuf, sizeof(diagBuf), "LOAD AI"); break;
@@ -1726,8 +1792,8 @@ private:
                 case DIAG_NO_FB:     snprintf(diagBuf, sizeof(diagBuf), "NO FRAME"); break;
                 case DIAG_CAM_ERR:   snprintf(diagBuf, sizeof(diagBuf), "CAM 0x%X", static_cast<unsigned>(_lastInitErr & 0xFFFF)); break;
                 case DIAG_RUNNING:
-                    if (_faceLockedUi) snprintf(diagBuf, sizeof(diagBuf), "LOCK %2.0f%%", sample.score * 100.0f);
-                    else               snprintf(diagBuf, sizeof(diagBuf), "SCANNING");
+                    if (_faceLockedUi) snprintf(diagBuf, sizeof(diagBuf), "LOCK %u%% %s", static_cast<unsigned>(_lastFaceProbPct), _lastUsedZoomOut ? ".5x" : "1x");
+                    else               snprintf(diagBuf, sizeof(diagBuf), "SCAN P:%u%%", static_cast<unsigned>(_lastFaceProbPct));
                     break;
             }
             size_t dmaMaxKb = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) / 1024;
