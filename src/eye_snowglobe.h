@@ -235,13 +235,17 @@ public:
             M5.In_I2C.begin();
             delay(10);
 
-            // Launch Core 0 face & eye landmark tracking task on standard internal DRAM stack (8 KB)
+            // Launch Core 0 face & eye landmark tracking task on standard internal DRAM stack (12 KB -> 8 KB fallback)
             gEyeBreadcrumb = 0x6005;
             _taskStopReq = false;
             _taskRunning = true;
             _diagCode = DIAG_LOADING;
             BaseType_t ok = xTaskCreatePinnedToCore(
-                trackTaskEntry, "eye_track", 8192, this, 1, &_taskHandle, 0);
+                trackTaskEntry, "eye_track", 12288, this, 1, &_taskHandle, 0);
+            if (ok != pdPASS) {
+                ok = xTaskCreatePinnedToCore(
+                    trackTaskEntry, "eye_track", 8192, this, 1, &_taskHandle, 0);
+            }
             if (ok != pdPASS) {
                 _taskRunning = false;
                 _taskHandle = nullptr;
@@ -521,8 +525,12 @@ private:
         if (_msrModel && _mnpModel) return true;
         if (_modelsFailed) return false;
 
+        // Route all untyped C++ STL / esp-dl small allocations (<4KB) to 8 MB PSRAM instead of internal DRAM!
+        // Explicit MALLOC_CAP_INTERNAL|DMA allocations from hardware drivers remain completely unaffected.
+        heap_caps_malloc_extmem_enable(0);
+
         // Prebuilt Arduino-ESP32 esp-dl strips vision ops; register Concat, Relu, PRelu from header-only classes!
-        gEyeBreadcrumb = 0x6011;
+        gEyeBreadcrumb = 0x6110;
         auto* creator = dl::module::ModuleCreator::get_instance();
         creator->register_dl_modules();
         creator->register_module("Concat", dl::module::Concat::deserialize);
@@ -530,6 +538,7 @@ private:
         creator->register_module("PRelu",  dl::module::PRelu::deserialize);
 
         // Match Espressif human_face_detect: max_internal_size=0 (100% PSRAM, zero internal DRAM pressure!)
+        gEyeBreadcrumb = 0x6111;
         _msrModel = new dl::Model(
             reinterpret_cast<const char*>(g_msr_face_model_espdl),
             fbs::MODEL_LOCATION_IN_FLASH_RODATA,
@@ -537,20 +546,22 @@ private:
             dl::MEMORY_MANAGER_GREEDY,
             nullptr,
             true);
+        gEyeBreadcrumb = 0x6112;
         if (!_msrModel || !_msrModel->get_fbs_model() || _msrModel->get_inputs().empty() || !_msrModel->get_output("score0")) {
+            heap_caps_malloc_extmem_enable(4096);
             _modelsFailed = true;
             _diagCode = DIAG_MSR_FAIL;
             return false;
         }
-        gEyeBreadcrumb = 0x6012;
         _msrModel->minimize();
+        gEyeBreadcrumb = 0x6113;
         _msrPre = new dl::image::ImagePreprocessor(_msrModel, {0, 0, 0}, {1, 1, 1}, true);
         _msrPost = new dl::detect::MSRPostprocessor(
             _msrModel, _msrPre, 0.34f, 0.50f, 4,
             {{8, 8, 9, 9, {{16, 16}, {32, 32}}},
              {16, 16, 9, 9, {{64, 64}, {128, 128}}}});
 
-        gEyeBreadcrumb = 0x6013;
+        gEyeBreadcrumb = 0x6114;
         _mnpModel = new dl::Model(
             reinterpret_cast<const char*>(g_mnp_face_model_espdl),
             fbs::MODEL_LOCATION_IN_FLASH_RODATA,
@@ -558,18 +569,21 @@ private:
             dl::MEMORY_MANAGER_GREEDY,
             nullptr,
             true);
+        gEyeBreadcrumb = 0x6115;
         if (!_mnpModel || !_mnpModel->get_fbs_model() || _mnpModel->get_inputs().empty() || !_mnpModel->get_output("score")) {
+            heap_caps_malloc_extmem_enable(4096);
             _modelsFailed = true;
             _diagCode = DIAG_MNP_FAIL;
             return false;
         }
-        gEyeBreadcrumb = 0x6014;
         _mnpModel->minimize();
+        gEyeBreadcrumb = 0x6116;
         _mnpPre = new dl::image::ImagePreprocessor(_mnpModel, {0, 0, 0}, {1, 1, 1}, true);
         _mnpPost = new dl::detect::MNPPostprocessor(
             _mnpModel, _mnpPre, 0.42f, 0.50f, 4,
             {{1, 1, 0, 0, {{48, 48}}}});
 
+        heap_caps_malloc_extmem_enable(4096);
         return true;
     }
 
