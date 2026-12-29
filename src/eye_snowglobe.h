@@ -286,6 +286,8 @@ private:
         int16_t  leX = 0, leY = 0;
         int16_t  reX = 0, reY = 0;
         int16_t  noseX = 0, noseY = 0;
+        int16_t  lmX = 0, lmY = 0;
+        int16_t  rmX = 0, rmY = 0;
         bool     hasEyes = false;
         float    score = 0.0f;
         float    detHz = 0.0f;
@@ -548,7 +550,7 @@ private:
         gEyeBreadcrumb = 0x6113;
         _msrPre = new dl::image::ImagePreprocessor(_msrModel, {0, 0, 0}, {1, 1, 1}, true);
         _msrPost = new dl::detect::MSRPostprocessor(
-            _msrModel, _msrPre, 0.34f, 0.50f, 4,
+            _msrModel, _msrPre, 0.55f, 0.50f, 4,
             {{8, 8, 9, 9, {{16, 16}, {32, 32}}},
              {16, 16, 9, 9, {{64, 64}, {128, 128}}}});
 
@@ -575,7 +577,7 @@ private:
         gEyeBreadcrumb = 0x6116;
         _mnpPre = new dl::image::ImagePreprocessor(_mnpModel, {0, 0, 0}, {1, 1, 1}, true);
         _mnpPost = new dl::detect::MNPPostprocessor(
-            _mnpModel, _mnpPre, 0.42f, 0.50f, 4,
+            _mnpModel, _mnpPre, 0.60f, 0.50f, 4,
             {{1, 1, 0, 0, {{48, 48}}}});
 
         heap_caps_malloc_extmem_enable(4096);
@@ -651,7 +653,7 @@ private:
             auto& candidates = _msrPost->get_result(img.width, img.height);
             _lastCandCount = static_cast<uint8_t>(candidates.size());
 
-            // Stage 2: MNP refinement + 5-point landmarks on up to 2 best proposals
+            // Stage 2: MNP refinement + 5-point landmarks on up to 3 best MSR proposals
             EyeSample out{};
             out.stampMs = millis();
             out.detHz = curHz;
@@ -659,13 +661,15 @@ private:
             if (!candidates.empty()) {
                 _mnpPost->clear_result();
                 int ran = 0;
+                int passedMnp = 0;
+                float bestFaceProb = 0.0f;
                 for (auto& cand : candidates) {
-                    if (ran >= 2) break;
+                    if (ran >= 3) break;
                     if (cand.box.size() < 4) continue;
                     int cx = (cand.box[0] + cand.box[2]) >> 1;
                     int cy = (cand.box[1] + cand.box[3]) >> 1;
                     int side = std::max(cand.box[2] - cand.box[0], cand.box[3] - cand.box[1]);
-                    if (side < 14) continue;
+                    if (side < 18) continue;
                     int x0 = cx - (side >> 1);
                     int y0 = cy - (side >> 1);
                     int x1 = x0 + side;
@@ -674,33 +678,92 @@ private:
                     if (y0 < 0) y0 = 0;
                     if (x1 > static_cast<int>(img.width) - 1) x1 = static_cast<int>(img.width) - 1;
                     if (y1 > static_cast<int>(img.height) - 1) y1 = static_cast<int>(img.height) - 1;
-                    if (x1 - x0 < 12 || y1 - y0 < 12) continue;
+                    if (x1 - x0 < 16 || y1 - y0 < 16) continue;
 
                     std::vector<int> sqBox = {x0, y0, x1, y1};
                     gEyeBreadcrumb = 0x6024;
                     _mnpPre->preprocess(img, sqBox);
                     gEyeBreadcrumb = 0x6025;
                     _mnpModel->run();
+                    ran++;
+
+                    // IMPORTANT: Espressif MNPPostprocessor computes max(P(bg), P(face)) instead of P(face),
+                    // which accepts confident non-faces! Compute true P(face) = softmax(score)[1] directly!
+                    float pFace = 0.0f;
+                    dl::TensorBase* scT = _mnpModel->get_output("score");
+                    if (scT && scT->data && scT->shape.size() >= 4 && scT->shape[3] >= 2) {
+                        float scExp = DL_SCALE(scT->exponent);
+                        float s0, s1;
+                        if (scT->dtype == dl::DATA_TYPE_INT8) {
+                            const int8_t* sp = static_cast<const int8_t*>(scT->data);
+                            s0 = dl::dequantize(sp[0], scExp);
+                            s1 = dl::dequantize(sp[1], scExp);
+                        } else {
+                            const int16_t* sp = static_cast<const int16_t*>(scT->data);
+                            s0 = dl::dequantize(sp[0], scExp);
+                            s1 = dl::dequantize(sp[1], scExp);
+                        }
+                        float diff = s0 - s1;
+                        if (diff > 20.0f) diff = 20.0f;
+                        if (diff < -20.0f) diff = -20.0f;
+                        pFace = 1.0f / (1.0f + expf(diff));
+                    }
+                    if (pFace > bestFaceProb) bestFaceProb = pFace;
+
+                    // Reject background non-faces strictly!
+                    if (pFace < 0.65f) continue;
+
                     gEyeBreadcrumb = 0x6026;
                     _mnpPost->postprocess();
-                    ran++;
+                    passedMnp++;
                 }
-                if (ran > 0) {
+                if (passedMnp > 0) {
                     _mnpPost->nms();
                 }
                 gEyeBreadcrumb = 0x6027;
                 auto& faces = _mnpPost->get_result(img.width, img.height);
 
-                // Select best face (largest area * score, with gentle preference for previously tracked face)
+                // Select best geometrically valid face (strict eye/nose/mouth sanity filter!)
                 const dl::detect::result_t* best = nullptr;
                 float bestMetric = -1.0f;
                 for (const auto& f : faces) {
+                    if (f.box.size() < 4 || f.keypoint.size() < 10) continue;
                     float bw = static_cast<float>(f.box[2] - f.box[0]);
                     float bh = static_cast<float>(f.box[3] - f.box[1]);
-                    if (bw < 14.0f || bh < 14.0f) continue;
+                    if (bw < 18.0f || bh < 18.0f) continue;
+                    float aspect = bw / bh;
+                    if (aspect < 0.55f || aspect > 1.65f) continue;
+
+                    // Keypoint order: [0,1]=left_eye, [2,3]=left_mouth, [4,5]=nose, [6,7]=right_eye, [8,9]=right_mouth
+                    float lx = static_cast<float>(f.keypoint[0]);
+                    float ly = static_cast<float>(f.keypoint[1]);
+                    float lmx = static_cast<float>(f.keypoint[2]);
+                    float lmy = static_cast<float>(f.keypoint[3]);
+                    float nx = static_cast<float>(f.keypoint[4]);
+                    float ny = static_cast<float>(f.keypoint[5]);
+                    float rx = static_cast<float>(f.keypoint[6]);
+                    float ry = static_cast<float>(f.keypoint[7]);
+                    float rmx = static_cast<float>(f.keypoint[8]);
+                    float rmy = static_cast<float>(f.keypoint[9]);
+
+                    float dxE = rx - lx;
+                    float dyE = ry - ly;
+                    float sep = sqrtf(dxE * dxE + dyE * dyE);
+                    float eyeMidY = 0.5f * (ly + ry);
+                    float mouthMidY = 0.5f * (lmy + rmy);
+                    float relEyeY = (eyeMidY - f.box[1]) / bh;
+
+                    // Strict anatomical landmark sanity checks (rejects lamps, furniture, noise!)
+                    if (sep < 0.18f * bw || sep > 0.72f * bw) continue;
+                    if (fabsf(dyE) > 0.45f * sep) continue;
+                    if (relEyeY < 0.12f || relEyeY > 0.60f) continue;
+                    if (ny <= eyeMidY + 1.0f) continue;          // Nose must be below eyes
+                    if (mouthMidY <= ny - 1.0f) continue;        // Mouth must be below nose
+                    if (nx < f.box[0] || nx > f.box[2]) continue;
+
                     float fcX = 0.5f * (f.box[0] + f.box[2]);
                     float fcY = 0.5f * (f.box[1] + f.box[3]);
-                    float areaScore = bw * bh * (0.6f + 0.4f * f.score);
+                    float areaScore = bw * bh * (0.5f + 0.5f * bestFaceProb);
                     if (hasPrev) {
                         float dx = fcX - prevU;
                         float dy = fcY - prevV;
@@ -715,40 +778,34 @@ private:
 
                 if (best) {
                     out.valid = true;
-                    out.score = best->score;
+                    out.score = bestFaceProb;
                     out.box[0] = static_cast<int16_t>(best->box[0]);
                     out.box[1] = static_cast<int16_t>(best->box[1]);
                     out.box[2] = static_cast<int16_t>(best->box[2]);
                     out.box[3] = static_cast<int16_t>(best->box[3]);
 
                     float boxW = static_cast<float>(best->box[2] - best->box[0]);
-                    float boxH = static_cast<float>(best->box[3] - best->box[1]);
-                    float eyeU = 0.5f * (best->box[0] + best->box[2]);
-                    float eyeV = best->box[1] + 0.36f * boxH;
-                    float ipdPx = 0.36f * boxW;
+                    int lx = best->keypoint[0], ly = best->keypoint[1];
+                    int rx = best->keypoint[6], ry = best->keypoint[7];
+                    int nx = best->keypoint[4], ny = best->keypoint[5];
+                    float dxE = static_cast<float>(rx - lx);
+                    float dyE = static_cast<float>(ry - ly);
+                    float sep = sqrtf(dxE * dxE + dyE * dyE);
 
-                    // esp-dl MNP keypoint order: [0,1]=left_eye, [2,3]=left_mouth, [4,5]=nose, [6,7]=right_eye, [8,9]=right_mouth
-                    if (best->keypoint.size() >= 10) {
-                        int lx = best->keypoint[0], ly = best->keypoint[1];
-                        int rx = best->keypoint[6], ry = best->keypoint[7];
-                        int nx = best->keypoint[4], ny = best->keypoint[5];
-                        float dxE = static_cast<float>(rx - lx);
-                        float dyE = static_cast<float>(ry - ly);
-                        float sep = sqrtf(dxE * dxE + dyE * dyE);
-                        if (sep >= 5.0f && sep <= boxW * 0.95f) {
-                            eyeU = 0.5f * static_cast<float>(lx + rx);
-                            eyeV = 0.5f * static_cast<float>(ly + ry);
-                            // Blend IPD with box width so turning head slightly doesn't jump Z depth!
-                            ipdPx = 0.62f * sep + 0.38f * (0.37f * boxW);
-                            out.leX = static_cast<int16_t>(lx);
-                            out.leY = static_cast<int16_t>(ly);
-                            out.reX = static_cast<int16_t>(rx);
-                            out.reY = static_cast<int16_t>(ry);
-                            out.noseX = static_cast<int16_t>(nx);
-                            out.noseY = static_cast<int16_t>(ny);
-                            out.hasEyes = true;
-                        }
-                    }
+                    float eyeU = 0.5f * static_cast<float>(lx + rx);
+                    float eyeV = 0.5f * static_cast<float>(ly + ry);
+                    float ipdPx = 0.62f * sep + 0.38f * (0.37f * boxW);
+                    out.leX = static_cast<int16_t>(lx);
+                    out.leY = static_cast<int16_t>(ly);
+                    out.reX = static_cast<int16_t>(rx);
+                    out.reY = static_cast<int16_t>(ry);
+                    out.noseX = static_cast<int16_t>(nx);
+                    out.noseY = static_cast<int16_t>(ny);
+                    out.lmX = static_cast<int16_t>(best->keypoint[2]);
+                    out.lmY = static_cast<int16_t>(best->keypoint[3]);
+                    out.rmX = static_cast<int16_t>(best->keypoint[8]);
+                    out.rmY = static_cast<int16_t>(best->keypoint[9]);
+                    out.hasEyes = true;
 
                     prevU = eyeU;
                     prevV = eyeV;
@@ -1646,8 +1703,17 @@ private:
                     int ly = py + (sample.leY * kPipH) / 120;
                     int rx = px + (sample.reX * kPipW) / 160;
                     int ry = py + (sample.reY * kPipH) / 120;
-                    s.fillCircle(lx, ly, 2, s.color565(56, 255, 110));
-                    s.fillCircle(rx, ry, 2, s.color565(56, 255, 110));
+                    int nx = px + (sample.noseX * kPipW) / 160;
+                    int ny = py + (sample.noseY * kPipH) / 120;
+                    int lmx = px + (sample.lmX * kPipW) / 160;
+                    int lmy = py + (sample.lmY * kPipH) / 120;
+                    int rmx = px + (sample.rmX * kPipW) / 160;
+                    int rmy = py + (sample.rmY * kPipH) / 120;
+                    s.fillCircle(lx, ly, 2, s.color565(56, 255, 110));  // Left eye (green)
+                    s.fillCircle(rx, ry, 2, s.color565(56, 255, 110));  // Right eye (green)
+                    s.fillCircle(nx, ny, 1, s.color565(255, 224, 64));  // Nose (yellow)
+                    s.drawPixel(lmx, lmy, s.color565(255, 110, 170));   // Mouth (pink)
+                    s.drawPixel(rmx, rmy, s.color565(255, 110, 170));
                 }
             }
             char diagBuf[24] = "SCANNING";
@@ -1659,7 +1725,10 @@ private:
                 case DIAG_MNP_FAIL:  snprintf(diagBuf, sizeof(diagBuf), "MNP ERR"); break;
                 case DIAG_NO_FB:     snprintf(diagBuf, sizeof(diagBuf), "NO FRAME"); break;
                 case DIAG_CAM_ERR:   snprintf(diagBuf, sizeof(diagBuf), "CAM 0x%X", static_cast<unsigned>(_lastInitErr & 0xFFFF)); break;
-                case DIAG_RUNNING:   snprintf(diagBuf, sizeof(diagBuf), "%s", _faceLockedUi ? "LOCKED" : "SCANNING"); break;
+                case DIAG_RUNNING:
+                    if (_faceLockedUi) snprintf(diagBuf, sizeof(diagBuf), "LOCK %2.0f%%", sample.score * 100.0f);
+                    else               snprintf(diagBuf, sizeof(diagBuf), "SCANNING");
+                    break;
             }
             size_t dmaMaxKb = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) / 1024;
             s.setTextSize(1);
