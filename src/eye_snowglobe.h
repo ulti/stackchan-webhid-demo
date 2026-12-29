@@ -16,6 +16,55 @@
 #include <vector>
 
 #include "dl_model_base.hpp"
+#include "dl_module_creator.hpp"
+#include "dl_module_concat.hpp"
+#include "dl_module_relu.hpp"
+#include "dl_base_prelu.hpp"
+
+// Prebuilt Arduino-ESP32 esp-dl omits dl::base::prelu<T> (CONFIG_ESPDL_COMPILE_STRIP); provide exact C++ kernel
+namespace dl {
+namespace base {
+template <typename feature_t, typename buffer_t>
+static inline void run_prelu_kernel(const ArgsType<feature_t>& args) {
+    const feature_t* alpha_ptr = static_cast<const feature_t*>(args.activation_alpha_ptr);
+    feature_t* in_y = args.input_element;
+    feature_t* out_y = args.output_element;
+    for (int y = 0; y < args.output_height; ++y) {
+        feature_t* in_x = in_y;
+        feature_t* out_x = out_y;
+        for (int x = 0; x < args.output_width; ++x) {
+            for (int c = 0; c < args.output_channel; ++c) {
+                buffer_t v = static_cast<buffer_t>(in_x[c]);
+                buffer_t temp;
+                if (v < 0) {
+                    temp = DL_RIGHT_SHIFT(v * static_cast<buffer_t>(alpha_ptr[c]), args.activation_shift);
+                } else {
+                    temp = tool::shift_and_round<int32_t>(
+                        static_cast<int32_t>(v) * args.output_scale, args.output_shift);
+                }
+                tool::truncate(out_x[c], temp);
+            }
+            in_x += args.input_stride_x_offset;
+            out_x += args.output_x_offset;
+        }
+        in_y += args.input_stride_y_offset;
+        out_y += args.output_y_offset;
+    }
+}
+
+template <>
+inline void prelu<int8_t>(void* const args_ptr) {
+    run_prelu_kernel<int8_t, int16_t>(*static_cast<const ArgsType<int8_t>*>(args_ptr));
+}
+
+template <>
+inline void prelu<int16_t>(void* const args_ptr) {
+    run_prelu_kernel<int16_t, int32_t>(*static_cast<const ArgsType<int16_t>*>(args_ptr));
+}
+} // namespace base
+} // namespace dl
+
+#include "dl_module_prelu.hpp"
 #include "dl_image_define.hpp"
 #include "dl_image_preprocessor.hpp"
 #include "dl_detect_msr_postprocessor.hpp"
@@ -472,8 +521,15 @@ private:
         if (_msrModel && _mnpModel) return true;
         if (_modelsFailed) return false;
 
-        // Match Espressif human_face_detect: max_internal_size=0 (100% PSRAM, zero internal DRAM pressure!)
+        // Prebuilt Arduino-ESP32 esp-dl strips vision ops; register Concat, Relu, PRelu from header-only classes!
         gEyeBreadcrumb = 0x6011;
+        auto* creator = dl::module::ModuleCreator::get_instance();
+        creator->register_dl_modules();
+        creator->register_module("Concat", dl::module::Concat::deserialize);
+        creator->register_module("Relu",   dl::module::Relu::deserialize);
+        creator->register_module("PRelu",  dl::module::PRelu::deserialize);
+
+        // Match Espressif human_face_detect: max_internal_size=0 (100% PSRAM, zero internal DRAM pressure!)
         _msrModel = new dl::Model(
             reinterpret_cast<const char*>(g_msr_face_model_espdl),
             fbs::MODEL_LOCATION_IN_FLASH_RODATA,
@@ -481,7 +537,7 @@ private:
             dl::MEMORY_MANAGER_GREEDY,
             nullptr,
             true);
-        if (!_msrModel || !_msrModel->get_fbs_model() || !_msrModel->get_input() || !_msrModel->get_output("score0")) {
+        if (!_msrModel || !_msrModel->get_fbs_model() || _msrModel->get_inputs().empty() || !_msrModel->get_output("score0")) {
             _modelsFailed = true;
             _diagCode = DIAG_MSR_FAIL;
             return false;
@@ -502,7 +558,7 @@ private:
             dl::MEMORY_MANAGER_GREEDY,
             nullptr,
             true);
-        if (!_mnpModel || !_mnpModel->get_fbs_model() || !_mnpModel->get_input() || !_mnpModel->get_output("score")) {
+        if (!_mnpModel || !_mnpModel->get_fbs_model() || _mnpModel->get_inputs().empty() || !_mnpModel->get_output("score")) {
             _modelsFailed = true;
             _diagCode = DIAG_MNP_FAIL;
             return false;
