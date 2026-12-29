@@ -28,6 +28,7 @@ uint32_t tud_vendor_n_read(uint8_t idx, void* buffer, uint32_t bufsize);
 #include "security_cam.h"
 #include "video_call.h"
 #include "party_horn.h"
+#include "eye_snowglobe.h"
 
 using namespace sc_hid;
 
@@ -128,9 +129,10 @@ static LufsMeter sLufs;
 static XmasTreeRenderer sXmas;
 static SecurityCamController sSecCam;
 static VideoCallController sVideoCall;
+static EyeTrackSnowglobeController sEyeGlobe;
 static PartyHornSynth sPartyHorn;
 static volatile bool sPartyHornPending = false;
-static uint8_t sScreenMode = 3; // 0=Face, 1=60Hz Viz, 2=Combo, 3=Christmas Tree, 4=Security Cam, 5=Video Call
+static uint8_t sScreenMode = 3; // 0=Face, 1=60Hz Viz, 2=Combo, 3=Christmas Tree, 4=Security Cam, 5=Video Call, 6=Eye-Tracked 3D Snow Globe
 static float sMeasuredFps = 60.0f;
 static float sAxF = 0.0f, sAyF = 0.0f, sAzF = 1.0f;
 static float sGxF = 0.0f, sGyF = 0.0f, sGzF = 0.0f;
@@ -321,7 +323,7 @@ static void onUsbAudioEvent(void* arg, esp_event_base_t base, int32_t id, void* 
 static void manageAudioModeCore1(uint32_t now) {
     enum DesiredMode : uint8_t { WANT_OFF = 0, WANT_MIC = 1, WANT_SPK = 2 };
     DesiredMode want = WANT_MIC;
-    if (sBleOta.active() || sScreenMode == 4 || sScreenMode == 5) {
+    if (sBleOta.active() || sScreenMode == 4 || sScreenMode == 5 || sScreenMode == 6) {
         sBleAudioStream = false;
         sBleSingMode = false;
         want = WANT_OFF;
@@ -695,7 +697,7 @@ static uint32_t sPoseMoveQuietUntilMs = 0;
 static uint32_t sPartyHornCooldownUntilMs = 0;
 
 static void triggerPartyHorn(uint32_t now, bool bounceHead) {
-    if (sScreenMode == 4 || sScreenMode == 5) return; // Keep Security Cam / Video Call quiet
+    if (sScreenMode == 4 || sScreenMode == 5 || sScreenMode == 6) return; // Keep Camera / Video Call / 3D Globe quiet
     sPartyHornCooldownUntilMs = now + 2200;
     sSpkHoldUntilMs = now + 1000;
     sPartyHornPending = true;
@@ -714,8 +716,8 @@ static void triggerPartyHorn(uint32_t now, bool bounceHead) {
 }
 
 static void updateManualPosePress(uint32_t now) {
-    // Only sense manual head press-down when resting in Face/Viz/Combo/Xmas modes (never during Cam/Call/Sing/Joystick)
-    if (sScreenMode == 4 || sScreenMode == 5 || sBleSingMode || sJoyActive || sAnimIdx < sAnimCount) {
+    // Only sense manual head press-down when resting in Face/Viz/Combo/Xmas modes (never during Cam/Call/Globe/Sing/Joystick)
+    if (sScreenMode == 4 || sScreenMode == 5 || sScreenMode == 6 || sBleSingMode || sJoyActive || sAnimIdx < sAnimCount) {
         sPoseMoveQuietUntilMs = now + 600;
         return;
     }
@@ -819,6 +821,23 @@ static void updateLeds(uint32_t now) {
             static_cast<uint8_t>(r),
             static_cast<uint8_t>(g),
             static_cast<uint8_t>(b));
+        return;
+    }
+
+    // In Eye-Tracked 3D Snow Globe mode, show a cool icy-blue aura that brightens to aurora teal on eye lock!
+    if (sScreenMode == 6 && sLedEffect != LED_OFF) {
+        float breath = 0.80f + 0.20f * sinf(now * 0.0026f);
+        if (sEyeGlobe.faceLocked()) {
+            M5StackChan.showRgbColor(
+                static_cast<uint8_t>(26.0f * breath),
+                static_cast<uint8_t>(145.0f * breath),
+                static_cast<uint8_t>(165.0f * breath));
+        } else {
+            M5StackChan.showRgbColor(
+                static_cast<uint8_t>(16.0f * breath),
+                static_cast<uint8_t>(52.0f * breath),
+                static_cast<uint8_t>(128.0f * breath));
+        }
         return;
     }
 
@@ -987,8 +1006,8 @@ static void handleHidPacket(const OutPacket& pkt) {
             // Notify Christmas Tree beat-chase lights (Red -> Green -> Yellow -> Blue -> Red!)
             sXmas.onBeat(isDownbeat, beatInBar, beatsPerBar, now);
 
-            // In Christmas Tree, Security Cam, or Video Call mode, skip beat servo movement
-            if (sScreenMode == 3 || sScreenMode == 4 || sScreenMode == 5) {
+            // In Christmas Tree, Security Cam, Video Call, or 3D Snow Globe mode, skip beat servo movement
+            if (sScreenMode == 3 || sScreenMode == 4 || sScreenMode == 5 || sScreenMode == 6) {
                 sAnimCount = 0;
                 break;
             }
@@ -1042,11 +1061,12 @@ static void handleHidPacket(const OutPacket& pkt) {
             break;
         }
         case CMD_SET_SCREEN_MODE: {
-            uint8_t m = d[1] % 6;
+            uint8_t m = d[1] % 7;
             uint8_t prev = sScreenMode;
             sScreenMode = m;
             if (prev == 4 && m != 4) sSecCam.setActive(false);
             if (prev == 5 && m != 5) sVideoCall.setActive(false);
+            if (prev == 6 && m != 6) sEyeGlobe.setActive(false);
             if (sScreenMode == 4) {
                 sAnimCount = 0;
                 sNoteIdx = sNoteCount;
@@ -1057,6 +1077,11 @@ static void handleHidPacket(const OutPacket& pkt) {
                 sNoteIdx = sNoteCount;
                 sBleAudioStream = false;
                 sVideoCall.setActive(true);
+            } else if (sScreenMode == 6) {
+                sAnimCount = 0;
+                sNoteIdx = sNoteCount;
+                sBleAudioStream = false;
+                sEyeGlobe.setActive(true);
             } else {
                 if (sScreenMode == 1) {
                     sViz.enterVisualizerMode();
@@ -1118,6 +1143,7 @@ static void handleHidPacket(const OutPacket& pkt) {
                 sBleMusicReadSlot = sBleMusicWriteSlot;
                 if (sScreenMode == 4) sSecCam.setActive(false);
                 if (sScreenMode == 5) sVideoCall.setActive(false);
+                if (sScreenMode == 6) sEyeGlobe.setActive(false);
                 if (sScreenMode != 0 && sScreenMode != 2) sScreenMode = 0; // Show singing face!
             } else {
                 sFace.mouthOpen = 0.0f;
@@ -1167,10 +1193,24 @@ static void handleHidPacket(const OutPacket& pkt) {
             triggerPartyHorn(now, false);
             break;
         }
+        case CMD_SET_GLOBE_CFG: {
+            uint8_t flags = d[1];
+            bool showPip  = (flags & 1) != 0;
+            bool flipX    = (flags & 2) != 0;
+            uint8_t expM  = (flags >> 2) & 0x03;
+            uint8_t gain  = (d[2] >= 40 && d[2] <= 250) ? d[2] : sEyeGlobe.depthGainPct();
+            bool shakeNow = (d[3] != 0);
+            sEyeGlobe.configure(showPip, flipX, gain, expM);
+            if (shakeNow) {
+                sEyeGlobe.triggerShake(1.15f);
+            }
+            break;
+        }
         case CMD_ENTER_BOOT: {
             if (d[1] == 0xB0 && d[2] == 0x07) {
                 if (sSecCam.isCamRunning()) sSecCam.pauseForOta();
                 if (sVideoCall.isActive()) sVideoCall.pauseForOta();
+                if (sEyeGlobe.isActive()) sEyeGlobe.pauseForOta();
                 setSpeech("Download Mode...", 0);
                 sFace.nowMs = millis();
                 sAvatar.draw(sFace);
@@ -1196,7 +1236,9 @@ static void updatePetBehaviors(uint32_t now) {
         sLatchedGesture = ts.wasSwipedForward() ? 2 : 3;
         sGestureLatchUntilMs = now + 600;
         sLastInteractionMs = now;
-        if (sPetMode && sScreenMode != 3) {
+        if (sScreenMode == 6) {
+            sEyeGlobe.triggerShake(1.1f);
+        } else if (sPetMode && sScreenMode != 3) {
             if (sFace.affection < 100) sFace.affection = min<uint8_t>(100, sFace.affection + 5);
             setTemporaryMood(EXPR_LOVE, 3500);
             sLedR = 255; sLedG = 80; sLedB = 140; sLedEffect = LED_BREATHE;
@@ -1208,7 +1250,9 @@ static void updatePetBehaviors(uint32_t now) {
         sLatchedGesture = 1;
         sGestureLatchUntilMs = now + 600;
         sLastInteractionMs = now;
-        if (sPetMode && sScreenMode != 3) {
+        if (sScreenMode == 6) {
+            sEyeGlobe.triggerShake(0.95f);
+        } else if (sPetMode && sScreenMode != 3) {
             if (sFace.affection < 100) sFace.affection = min<uint8_t>(100, sFace.affection + 2);
             setTemporaryMood(EXPR_HAPPY, 2500);
             sLedR = 255; sLedG = 190; sLedB = 60; sLedEffect = LED_BREATHE;
@@ -1222,7 +1266,7 @@ static void updatePetBehaviors(uint32_t now) {
         sLatchedGesture = 0;
     }
 
-    // 2. Screen touch -> tap top bar (y < 32) cycles Face / 60Hz Viz / Combo; otherwise eyes follow finger!
+    // 2. Screen touch -> tap top bar (y < 32) cycles Face / 60Hz Viz / Combo / Xmas / 3D Snow Globe!
     if (M5.Touch.getCount() > 0) {
         auto t = M5.Touch.getDetail(0);
         sScreenTouched = true;
@@ -1230,13 +1274,32 @@ static void updatePetBehaviors(uint32_t now) {
         sScreenY = t.y;
         sLastInteractionMs = now;
         if (t.wasPressed() && t.y < 32) {
-            sScreenMode = (sScreenMode + 1) % 4;
+            uint8_t prev = sScreenMode;
+            if (sScreenMode == 3) {
+                sScreenMode = 6;
+            } else if (sScreenMode == 6) {
+                sScreenMode = 0;
+            } else {
+                sScreenMode = (sScreenMode + 1) % 4;
+            }
+            if (prev == 6 && sScreenMode != 6) sEyeGlobe.setActive(false);
             if (sScreenMode == 1) {
                 sViz.enterVisualizerMode();
             } else if (sScreenMode == 3) {
                 sXmas.enterXmasMode();
+            } else if (sScreenMode == 6) {
+                sAnimCount = 0;
+                sNoteIdx = sNoteCount;
+                sBleAudioStream = false;
+                sEyeGlobe.setActive(true);
             }
-            playSoundPreset(SND_TONE, 740, 40);
+            if (sScreenMode != 6) {
+                playSoundPreset(SND_TONE, 740, 40);
+            }
+        } else if (sScreenMode == 6) {
+            if (t.wasPressed()) {
+                sEyeGlobe.togglePip();
+            }
         } else if (sPetMode && sScreenMode != 1 && sScreenMode != 3) {
             sFace.gazeX = constrain((t.x - 160.0f) / 140.0f, -1.0f, 1.0f);
             sFace.gazeY = constrain((t.y - 120.0f) / 100.0f, -1.0f, 1.0f);
@@ -1269,7 +1332,7 @@ static void updatePetBehaviors(uint32_t now) {
             if (fabsf(mag - 1.0f) > 0.85f && now > sShakeUntilMs) {
                 sShakeUntilMs = now + 2600;
                 sLastInteractionMs = now;
-                if (sPetMode && sScreenMode != 3) {
+                if (sPetMode && sScreenMode != 3 && sScreenMode != 6) {
                     setTemporaryMood(EXPR_DIZZY, 2800);
                     sLedEffect = LED_RAINBOW;
                     playSoundPreset(SND_SURPRISED);
@@ -1296,7 +1359,7 @@ static void updatePetBehaviors(uint32_t now) {
                 sProxBaseline = sProxBaseline * 0.96f + static_cast<float>(sProxRaw) * 0.04f;
             }
             bool isNear = sProxWasNear ? (delta > 120.0f) : (delta > 280.0f);
-            if (isNear && !sProxWasNear && sPetMode && sScreenMode != 3 && now >= sProxCooldownUntilMs) {
+            if (isNear && !sProxWasNear && sPetMode && sScreenMode != 3 && sScreenMode != 6 && now >= sProxCooldownUntilMs) {
                 sProxCooldownUntilMs = now + 6000;
                 sLastInteractionMs = now;
                 if (sFace.expr == EXPR_SLEEPY || sFace.expr == EXPR_NEUTRAL) {
@@ -1322,7 +1385,7 @@ static void updatePetBehaviors(uint32_t now) {
         sFace.speech[0] = '\0';
     }
 
-    if (sPetMode && sScreenMode != 3) {
+    if (sPetMode && sScreenMode != 3 && sScreenMode != 6) {
         // Get sleepy after 45s idle
         if (now - sLastInteractionMs > 45000 && sFace.expr == EXPR_NEUTRAL) {
             sFace.expr = EXPR_SLEEPY;
@@ -1693,10 +1756,13 @@ void setup() {
     sXmas.begin(M5StackChan.Display());
     sSecCam.begin(M5StackChan.Display());
     sVideoCall.begin(M5StackChan.Display());
+    sEyeGlobe.begin(M5StackChan.Display());
     if (sScreenMode == 1) {
         sViz.enterVisualizerMode();
     } else if (sScreenMode == 3) {
         sXmas.enterXmasMode();
+    } else if (sScreenMode == 6) {
+        sEyeGlobe.setActive(true);
     }
 
     xTaskCreatePinnedToCore(audioFeedTask, "audio_feed", 4096, nullptr, 2, nullptr, 0);
@@ -1706,7 +1772,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan v0.8.4", 3000);
+    setSpeech("StackChan v0.9.0", 3000);
 }
 
 void loop() {
@@ -1731,6 +1797,9 @@ void loop() {
     if (sBleOta.active() && sVideoCall.isActive()) {
         sVideoCall.pauseForOta();
     }
+    if (sBleOta.active() && sEyeGlobe.isActive()) {
+        sEyeGlobe.pauseForOta();
+    }
     manageAudioModeCore1(now);
     if (sBleOta.active()) {
         if (sBleOta.tick(now)) {
@@ -1747,8 +1816,10 @@ void loop() {
     const bool audioIdle = (!sMicActive && !sSpkActive);
     if (!sSecCam.isActive())    sSecCam.syncHardware(audioIdle);
     if (!sVideoCall.isActive()) sVideoCall.syncHardware(audioIdle);
+    if (!sEyeGlobe.isActive())  sEyeGlobe.syncHardware(audioIdle);
     if (sSecCam.isActive())     sSecCam.syncHardware(audioIdle);
     if (sVideoCall.isActive())  sVideoCall.syncHardware(audioIdle);
+    if (sEyeGlobe.isActive())   sEyeGlobe.syncHardware(audioIdle);
 
     // Process incoming WebHID & WebUSB Vendor commands (servos work via UART even when camera owns I2C)
     OutPacket pkt;
@@ -1760,8 +1831,10 @@ void loop() {
     // Re-sync immediately if a BLE/USB command just toggled modes/camera/LEDs
     if (!sSecCam.isActive())    sSecCam.syncHardware(audioIdle);
     if (!sVideoCall.isActive()) sVideoCall.syncHardware(audioIdle);
+    if (!sEyeGlobe.isActive())  sEyeGlobe.syncHardware(audioIdle);
     if (sSecCam.isActive())     sSecCam.syncHardware(audioIdle);
     if (sVideoCall.isActive())  sVideoCall.syncHardware(audioIdle);
+    if (sEyeGlobe.isActive())   sEyeGlobe.syncHardware(audioIdle);
 
     // Dedicated Security Camera Mode loop: manual pan/tilt & joystick only, live BLE JPEG video stream
     if (sScreenMode == 4) {
@@ -1784,7 +1857,7 @@ void loop() {
     // Poll M5 (display touch) every loop; throttle body Si12T touch I2C to 25 Hz during 60 Hz modes
     M5.update();
     static uint32_t lastTouchI2cMs = 0;
-    if ((sScreenMode != 1 && sScreenMode != 3) || now - lastTouchI2cMs >= 40) {
+    if ((sScreenMode != 1 && sScreenMode != 3 && sScreenMode != 6) || now - lastTouchI2cMs >= 40) {
         lastTouchI2cMs = now;
         M5StackChan.TouchSensor.update();
     }
@@ -1796,17 +1869,19 @@ void loop() {
     updateManualPosePress(now);
     updateLeds(now);
 
-    // Frame-paced rendering: 60 Hz (16667 us) in Viz/Xmas Modes, ~30 Hz in Face/Combo Mode
+    // Frame-paced rendering: 60 Hz (16667 us) in Viz/Xmas/3D Globe Modes, ~30 Hz in Face/Combo Mode
     static uint32_t lastFrameUs = 0;
     static uint32_t fpsCount = 0;
     static uint32_t fpsWindowMs = 0;
-    const uint32_t framePeriodUs = (sScreenMode == 1 || sScreenMode == 3) ? 16667u : 33333u;
+    const uint32_t framePeriodUs = (sScreenMode == 1 || sScreenMode == 3 || sScreenMode == 6) ? 16667u : 33333u;
 
     if (nowUs - lastFrameUs >= framePeriodUs) {
         lastFrameUs = nowUs;
         sSpectrum.update(now);
 
-        if (sScreenMode == 3) {
+        if (sScreenMode == 6) {
+            sEyeGlobe.drawFrame(sAxF, sAyF, sAzF, sGxF, sGyF, sGzF, sMeasuredFps, now);
+        } else if (sScreenMode == 3) {
             sXmas.drawFrame(sLufs.lufs(), sLufs.energy(), sMeasuredFps,
                             sAxF, sAyF, sAzF, sGxF, sGyF, sGzF, now);
         } else if (sScreenMode == 1) {

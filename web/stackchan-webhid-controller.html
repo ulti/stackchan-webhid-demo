@@ -92,13 +92,13 @@
   /* TV-Remote Mode Bar */
   #modeTabs {
     display: grid;
-    grid-template-columns: repeat(6, 1fr);
-    gap: 5px;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 4px;
     flex-shrink: 0;
   }
   #modeTabs button {
-    padding: 7px 2px;
-    font-size: 0.74rem;
+    padding: 7px 1px;
+    font-size: 0.70rem;
     text-align: center;
     border-radius: 10px;
     overflow: hidden;
@@ -402,7 +402,7 @@
 <div id="remoteShell">
 
 <header>
-  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.7rem;font-weight:700;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 6px">v0.8.4</span></h1>
+  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.7rem;font-weight:700;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 6px">v0.9.0</span></h1>
   <div class="row" style="flex-wrap:nowrap">
     <button id="btnConnectBle" class="primary">Connect BLE</button>
     <button id="btnOpenTools" onclick="toggleToolsDrawer(true)">⚙ Tools</button>
@@ -414,6 +414,7 @@
 <!-- TV-Remote 1-Row Mode Selector -->
 <div id="modeTabs">
   <button data-tab="xmas" class="active" onclick="selectRemoteTab('xmas')">🎄 Xmas</button>
+  <button data-tab="globe" onclick="selectRemoteTab('globe')">🔮 3D</button>
   <button data-tab="nye"  onclick="selectRemoteTab('nye')">🎆 NYE</button>
   <button data-tab="cam"  onclick="selectRemoteTab('cam')">📷 Cam</button>
   <button data-tab="call" onclick="selectRemoteTab('call')">📞 Call</button>
@@ -461,6 +462,27 @@
       <button onclick="toggleToolsDrawer(true, 'beatCard')">🎵 Beat Sync</button>
       <button onclick="toggleToolsDrawer(true, 'ledCard')">💡 LEDs</button>
       <button onclick="sendPartyHorn()">🎺 Party Horn</button>
+    </div>
+  </div>
+
+  <!-- Eye-Tracked 3D Snow Globe Deck -->
+  <div id="deck-globe" class="deck-pane">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:0.75rem">
+      <span style="color:#4cc9f0;font-weight:700">🔮 Eye-Tracked 3D Snow Globe</span>
+      <span style="color:var(--muted)">Depth <b id="globeDepthVal" style="color:var(--text)">130%</b></span>
+    </div>
+    <div class="grid-3" style="margin-bottom:6px">
+      <button class="primary" onclick="sendGlobeConfig(true)">❄ Shake!</button>
+      <button id="btnGlobePip" onclick="toggleGlobePip()">👁 Eye PIP: OFF</button>
+      <button id="btnGlobeFlipX" onclick="toggleGlobeFlipX()">⇄ X: Normal</button>
+    </div>
+    <div class="row" style="justify-content:space-between;flex-wrap:nowrap">
+      <input type="range" id="globeDepthSlider" min="60" max="220" value="130" oninput="onGlobeDepthInput(this.value)" style="flex:1;height:18px" />
+      <select id="globeExpSelect" onchange="sendGlobeConfig(false)" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:4px 6px;font-size:0.74rem">
+        <option value="0" selected>☀ Bright 3×</option>
+        <option value="1">🌙 Night 4×</option>
+        <option value="2">🌤 Normal</option>
+      </select>
     </div>
   </div>
 
@@ -596,7 +618,7 @@
 
       <!-- Firmware Flasher -->
       <div class="card" id="flashCard">
-        <h2><span>Firmware Flasher (v0.8.4 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
+        <h2><span>Firmware Flasher (v0.9.0 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
         <div class="row" style="margin-bottom:8px">
           <button id="btnFlashBle" class="primary" onclick="flashViaBleOta()" disabled>⚡ Flash via BLE OTA</button>
           <button id="btnBootMode" onclick="enterBootloader()" disabled>Reboot to Download</button>
@@ -1292,6 +1314,40 @@ function sendPartyHorn() {
   sendOut(new Uint8Array([0x15])); // CMD_PARTY_HORN
 }
 
+let globePipOn = false;
+let globeFlipX = false;
+let globeDepthPct = 130;
+
+function sendGlobeConfig(triggerShake) {
+  const expMode = $('globeExpSelect') ? (parseInt($('globeExpSelect').value, 10) & 3) : 0;
+  const flags = (globePipOn ? 1 : 0) | (globeFlipX ? 2 : 0) | (expMode << 2);
+  sendOut(new Uint8Array([0x16, flags, globeDepthPct & 0xFF, triggerShake ? 1 : 0]));
+}
+
+function toggleGlobePip() {
+  globePipOn = !globePipOn;
+  if ($('btnGlobePip')) {
+    $('btnGlobePip').classList.toggle('active', globePipOn);
+    $('btnGlobePip').textContent = globePipOn ? '👁 Eye PIP: ON' : '👁 Eye PIP: OFF';
+  }
+  sendGlobeConfig(false);
+}
+
+function toggleGlobeFlipX() {
+  globeFlipX = !globeFlipX;
+  if ($('btnGlobeFlipX')) {
+    $('btnGlobeFlipX').classList.toggle('active', globeFlipX);
+    $('btnGlobeFlipX').textContent = globeFlipX ? '⇄ X: Flip' : '⇄ X: Normal';
+  }
+  sendGlobeConfig(false);
+}
+
+function onGlobeDepthInput(val) {
+  globeDepthPct = Math.max(60, Math.min(220, parseInt(val, 10) || 130));
+  if ($('globeDepthVal')) $('globeDepthVal').textContent = globeDepthPct + '%';
+  sendGlobeConfig(false);
+}
+
 function selectRemoteTab(tab) {
   activeRemoteTab = tab;
   document.querySelectorAll('#modeTabs button').forEach(b => {
@@ -1313,8 +1369,12 @@ function selectRemoteTab(tab) {
   if (tab === 'xmas') {
     setScreenMode(3);
     if ($('camLiveLabel')) $('camLiveLabel').textContent = 'XMAS';
+  } else if (tab === 'globe') {
+    setScreenMode(6);
+    sendGlobeConfig(false);
+    if ($('camLiveLabel')) $('camLiveLabel').textContent = '3D GLOBE';
   } else if (tab === 'nye') {
-    if (curScreenMode === 4 || curScreenMode === 5) setScreenMode(0);
+    if (curScreenMode === 4 || curScreenMode === 5 || curScreenMode === 6) setScreenMode(0);
     if ($('camLiveLabel')) $('camLiveLabel').textContent = 'NYE';
   } else if (tab === 'cam') {
     setScreenMode(4);
