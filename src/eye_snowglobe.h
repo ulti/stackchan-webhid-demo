@@ -21,45 +21,36 @@
 #include "dl_module_relu.hpp"
 #include "dl_base_prelu.hpp"
 
-// Prebuilt Arduino-ESP32 esp-dl omits dl::base::prelu<T> (CONFIG_ESPDL_COMPILE_STRIP); provide exact C++ kernel
+// Prebuilt Arduino-ESP32 esp-dl omits dl::base::prelu<T> (CONFIG_ESPDL_COMPILE_STRIP);
+// provide exact bit-accurate C++ kernel using activation_shell (NOTE: get_activation_args leaves y_offset uninitialized!)
 namespace dl {
 namespace base {
 template <typename feature_t, typename buffer_t>
-static inline void run_prelu_kernel(const ArgsType<feature_t>& args) {
+static void prelu_11c_local(feature_t* output_ptr, feature_t* input_ptr, const ArgsType<feature_t>& args) {
     const feature_t* alpha_ptr = static_cast<const feature_t*>(args.activation_alpha_ptr);
-    feature_t* in_y = args.input_element;
-    feature_t* out_y = args.output_element;
-    for (int y = 0; y < args.output_height; ++y) {
-        feature_t* in_x = in_y;
-        feature_t* out_x = out_y;
-        for (int x = 0; x < args.output_width; ++x) {
-            for (int c = 0; c < args.output_channel; ++c) {
-                buffer_t v = static_cast<buffer_t>(in_x[c]);
-                buffer_t temp;
-                if (v < 0) {
-                    temp = DL_RIGHT_SHIFT(v * static_cast<buffer_t>(alpha_ptr[c]), args.activation_shift);
-                } else {
-                    temp = tool::shift_and_round<int32_t>(
-                        static_cast<int32_t>(v) * args.output_scale, args.output_shift);
-                }
-                tool::truncate(out_x[c], temp);
-            }
-            in_x += args.input_stride_x_offset;
-            out_x += args.output_x_offset;
+    for (int c = 0; c < args.output_channel; ++c) {
+        buffer_t v = static_cast<buffer_t>(input_ptr[c]);
+        buffer_t temp;
+        if (v < 0) {
+            temp = DL_RIGHT_SHIFT(v * static_cast<buffer_t>(alpha_ptr[c]), args.activation_shift);
+        } else {
+            temp = tool::shift_and_round<int32_t>(
+                static_cast<int32_t>(v) * args.output_scale, args.output_shift);
         }
-        in_y += args.input_stride_y_offset;
-        out_y += args.output_y_offset;
+        tool::truncate(output_ptr[c], temp);
     }
 }
 
 template <>
 inline void prelu<int8_t>(void* const args_ptr) {
-    run_prelu_kernel<int8_t, int16_t>(*static_cast<const ArgsType<int8_t>*>(args_ptr));
+    const ArgsType<int8_t>& args = *static_cast<const ArgsType<int8_t>*>(args_ptr);
+    activation_shell<int8_t>(args, nullptr, prelu_11c_local<int8_t, int16_t>);
 }
 
 template <>
 inline void prelu<int16_t>(void* const args_ptr) {
-    run_prelu_kernel<int16_t, int32_t>(*static_cast<const ArgsType<int16_t>*>(args_ptr));
+    const ArgsType<int16_t>& args = *static_cast<const ArgsType<int16_t>*>(args_ptr);
+    activation_shell<int16_t>(args, nullptr, prelu_11c_local<int16_t, int32_t>);
 }
 } // namespace base
 } // namespace dl
