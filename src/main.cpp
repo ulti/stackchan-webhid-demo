@@ -1567,6 +1567,10 @@ static void pollBleSerial(uint32_t now) {
 
         // Route OTA packets (0x4F) or any bytes while an OTA frame or session is active
         if (rxMode == RX_IDLE && (sBleOta.wantsBytes(now) || byteVal == BleOtaReceiver::kMagic)) {
+            // Immediately stop camera/AI tasks BEFORE BleOtaReceiver ACKs OTA_BEGIN so Core 0 & I2C are 100% idle!
+            if (sEyeGlobe.isActive())  sEyeGlobe.pauseForOta();
+            if (sSecCam.isActive())    sSecCam.pauseForOta();
+            if (sVideoCall.isActive()) sVideoCall.pauseForOta();
             if (sBleOta.feedByte(byteVal, now)) continue;
         }
 
@@ -1783,7 +1787,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan v0.9.10", 3000);
+    setSpeech("StackChan v0.9.11", 3000);
 }
 
 void loop() {
@@ -1891,7 +1895,11 @@ void loop() {
         sSpectrum.update(now);
 
         if (sScreenMode == 6) {
-            sEyeGlobe.drawFrame(sAxF, sAyF, sAzF, sGxF, sGyF, sGzF, sMeasuredFps, now);
+            // Read real hardware servo encoder angles at ~33 Hz so perspective tracks head pan/tilt even offline!
+            auto ang = M5StackChan.Motion.getCurrentAngles();
+            sYawNow = static_cast<int16_t>(ang.x);
+            sPitchNow = static_cast<int16_t>(ang.y);
+            sEyeGlobe.drawFrame(sAxF, sAyF, sAzF, sGxF, sGyF, sGzF, sYawNow, sPitchNow, sMeasuredFps, now);
         } else if (sScreenMode == 3) {
             sXmas.drawFrame(sLufs.lufs(), sLufs.energy(), sMeasuredFps,
                             sAxF, sAyF, sAzF, sGxF, sGyF, sGzF, now);

@@ -466,8 +466,13 @@ public:
             _imuPrimed = false;
             _lastFrameMs = 0;
             _eyeFilterInit = false;
+            _hasWorldEye = false;
+            _lastSampleMs = 0;
             _lastLockMs = 0;
             _faceLockedUi = false;
+            _ornR = {1.0f, 0.0f, 0.0f};
+            _ornU = {0.0f, 1.0f, 0.0f};
+            _ornF = {0.0f, 0.0f, 1.0f};
             _pipHasFrame = false;
             _camFrames = 0;
             _lastCandCount = 0;
@@ -502,10 +507,11 @@ public:
     }
 
     void pauseForOta() {
-        if (_otaPaused) return;
+        _active = false;
+        _hwDirty = false;
+        if (_otaPaused && !_camRunning && !_taskRunning) return;
         _otaPaused = true;
         stopCameraAndTask();
-        _hwDirty = true;
     }
 
     // Called on Core 1 once audio is stopped when entering Mode 6
@@ -578,11 +584,16 @@ public:
         }
     }
 
-    // Called at ~60 Hz on Core 1 while Mode 6 is active
+    // Called at ~33-60 Hz on Core 1 while Mode 6 is active
     void drawFrame(float ax, float ay, float az,
                    float gx, float gy, float gz,
+                   int16_t yawTenths, int16_t pitchTenths,
                    float fps, uint32_t nowMs) {
         if (!_active || !_disp) return;
+
+        // Publish live servo encoder angles for Core 0 capture-time snapshotting
+        _servoYawTenths = yawTenths;
+        _servoPitchTenths = pitchTenths;
 
         uint32_t dtMs = (_lastFrameMs == 0) ? 20 : (nowMs - _lastFrameMs);
         if (dtMs > 80) dtMs = 80;
@@ -595,9 +606,9 @@ public:
         sample = _latestEye;
         portEXIT_CRITICAL(&_eyeMux);
 
-        updateEyeFilter(sample, dtSec, nowMs);
+        updateEyeFilter(sample, yawTenths, pitchTenths, dtSec, nowMs);
         updateSnowPhysics3D(ax, ay, az, gx, gy, gz, dtSec, nowMs);
-        renderScene3D(sample, fps, nowMs);
+        renderScene3D(sample, yawTenths, pitchTenths, fps, nowMs);
 
         _spr.pushSprite(_disp, 0, 0);
     }
@@ -609,6 +620,8 @@ private:
         float    rawEx = 0.0f;   // Screen half-height units (+X = viewer right)
         float    rawEy = 0.0f;   // Screen half-height units (+Y = viewer up)
         float    rawEz = 26.0f;  // Screen half-height units (+Z = distance from screen)
+        int16_t  capYawTenths = 0;     // Servo yaw (0.1 deg) when camera frame was captured
+        int16_t  capPitchTenths = 220; // Servo pitch (0.1 deg) when camera frame was captured
         // Debug overlay coordinates in 160x120 camera frame
         int16_t  box[4] = {0, 0, 0, 0};
         int16_t  leX = 0, leY = 0;
@@ -658,7 +671,8 @@ private:
     static constexpr float kGlobeCy = -0.02f;
     static constexpr float kGlobeCz = -1.35f;
     static constexpr float kGlobeR  =  0.86f;
-    static constexpr float kSnowFloorY = kGlobeCy - 0.56f; // Inside bottom of glass dome
+    static constexpr float kLocalFloorY = -0.56f; // Local Y of snow floor inside globe (relative to globe center)
+    static constexpr float kSnowFloorY = kGlobeCy + kLocalFloorY;
 
     // Persistent Core 0 esp-dl models (loaded lazily once into PSRAM, kept across mode toggles)
     dl::Model*                      _msrModel = nullptr;
@@ -712,12 +726,26 @@ private:
     bool            _faceLockedUi = false;
     float           _trackHz = 0.0f;
     uint32_t        _lastLockMs = 0;
+    uint32_t        _lastSampleMs = 0;
 
-    // Smoothed viewer eye in virtual screen units
+    // Live servo encoder angles (tenths of a degree) shared between Core 1 & Core 0
+    volatile int16_t _servoYawTenths = 0;
+    volatile int16_t _servoPitchTenths = 220;
+
+    // Persistent viewer 3D eye position in StackChan BASE frame (physical screen-half-height units)
+    bool            _hasWorldEye = false;
+    Vec3            _worldEyeBase = {0.0f, 0.5f, 25.0f};
+
+    // Smoothed viewer eye in virtual screen units (display frame, rotated live by servo angles)
     bool            _eyeFilterInit = false;
     float           _eyeX = 0.0f;
     float           _eyeY = 0.12f;
     float           _eyeZ = 4.6f;
+
+    // Gravity-aligned orthonormal 3D ornament basis in display frame (U points along real-world UP)
+    Vec3            _ornR = {1.0f, 0.0f, 0.0f};
+    Vec3            _ornU = {0.0f, 1.0f, 0.0f};
+    Vec3            _ornF = {0.0f, 0.0f, 1.0f};
 
     // 3D IMU physics state
     bool            _imuPrimed = false;
@@ -828,14 +856,18 @@ private:
         if (_taskRunning || _taskHandle) {
             _taskStopReq = true;
             uint32_t t0 = millis();
-            while (_taskRunning && (millis() - t0 < 500)) {
+            while (_taskRunning && (millis() - t0 < 1500)) {
                 vTaskDelay(pdMS_TO_TICKS(5));
             }
             _taskHandle = nullptr;
         }
         if (_camRunning) {
+            // Release M5.In_I2C cleanly before esp_camera_deinit so I2C_NUM_0 never conflicts during OTA/mode switch
+            M5.In_I2C.release();
+            delay(5);
             esp_camera_deinit();
             _camRunning = false;
+            delay(5);
             M5.In_I2C.begin();
             delay(10);
         }
@@ -942,6 +974,7 @@ private:
         if (!scT || !bxT || !lmT || !scT->data || !bxT->data || !lmT->data) return false;
 
         for (const auto& cand : candidates) {
+            if (_taskStopReq) break;
             if (ran >= 5) break;
             if (cand.box.size() < 4) continue;
             int cx = (cand.box[0] + cand.box[2]) >> 1;
@@ -1100,6 +1133,9 @@ private:
                 vTaskDelay(pdMS_TO_TICKS(15));
                 continue;
             }
+            // Snapshot servo angles right at capture time so servo motion during inference never smears world-space eye!
+            const int16_t capYaw = _servoYawTenths;
+            const int16_t capPitch = _servoPitchTenths;
             _camFrames = _camFrames + 1;
             if (modelsOk) _diagCode = DIAG_RUNNING;
 
@@ -1144,16 +1180,19 @@ private:
             EyeSample out{};
             out.stampMs = millis();
             out.detHz = curHz;
+            out.capYawTenths = capYaw;
+            out.capPitchTenths = capPitch;
             float bestFaceProb = 0.0f;
             bool usedZoomOut = false;
 
             bool locked = false;
-            if (!candidates.empty()) {
+            if (!_taskStopReq && !candidates.empty()) {
                 locked = runMnpPass(img, candidates, false, hasPrev, prevU, prevV, bestFaceProb, out);
             }
 
             // Pass 2: 0.50x padded close-up fallback (~15-35 cm — typical distance for a 2" StackChan screen!)
-            if (!locked && _zoomBuf && fb->width == 160 && fb->height == 120 && fb->len >= 160 * 120 * 2) {
+            if (!_taskStopReq && !locked && _zoomBuf && fb->width == 160 && fb->height == 120 && fb->len >= 160 * 120 * 2) {
+                vTaskDelay(1); // Keep Core 0 IDLE/BLE responsive between passes
                 const uint16_t* src = reinterpret_cast<const uint16_t*>(fb->buf);
                 for (int y = 0; y < 60; ++y) {
                     const uint16_t* srow = src + (y * 2) * 160;
@@ -1254,18 +1293,100 @@ private:
             }
         }
 
-        // Initialize 24 3D fairy lights spiraled around the 3D pine tree
+        // Initialize 24 3D fairy lights spiraled around the 3D pine tree in ORNAMENT-LOCAL coordinates (relative to globe center)
         for (int i = 0; i < kNumLights; ++i) {
             float t = static_cast<float>(i) / static_cast<float>(kNumLights - 1); // 0=bottom -> 1=top
-            float y = kSnowFloorY + 0.17f + t * 0.86f;
+            float ly = kLocalFloorY + 0.17f + t * 0.86f;
             float r = (0.43f * (1.0f - t) + 0.055f);
             float ang = t * 14.5f + 0.4f;
-            _lights[i].x = kGlobeCx - 0.10f + cosf(ang) * r;
-            _lights[i].y = y;
-            _lights[i].z = kGlobeCz - 0.04f + sinf(ang) * r;
+            _lights[i].x = -0.10f + cosf(ang) * r;
+            _lights[i].y = ly;
+            _lights[i].z = -0.04f + sinf(ang) * r;
             _lights[i].colorIdx = static_cast<uint8_t>(i & 3);
             _lights[i].phaseOff = static_cast<uint8_t>((i * 7) & 31);
         }
+    }
+
+    // StackChan kinematic transforms between Head/Screen frame and stationary Base frame:
+    //   yaw > 0 turns head to robot's right (viewer's left, -X in base) -> R_y(-yaw)
+    //   pitch > 0 tilts head upward (+Y in base) -> R_x(-pitch)
+    //   Head -> Base: R_y(-yaw) * R_x(-pitch);  Base -> Head: R_x(+pitch) * R_y(+yaw)
+    static inline Vec3 headToBase(const Vec3& v, float yawRad, float pitchRad) {
+        float cp = cosf(pitchRad), sp = sinf(pitchRad);
+        float x1 = v.x;
+        float y1 = v.y * cp + v.z * sp;
+        float z1 = -v.y * sp + v.z * cp;
+        float cy = cosf(yawRad), sy = sinf(yawRad);
+        return { x1 * cy - z1 * sy, y1, x1 * sy + z1 * cy };
+    }
+
+    static inline Vec3 baseToHead(const Vec3& v, float yawRad, float pitchRad) {
+        float cy = cosf(yawRad), sy = sinf(yawRad);
+        float x1 = v.x * cy + v.z * sy;
+        float y1 = v.y;
+        float z1 = -v.x * sy + v.z * cy;
+        float cp = cosf(pitchRad), sp = sinf(pitchRad);
+        return { x1, y1 * cp - z1 * sp, y1 * sp + z1 * cp };
+    }
+
+    // Transform an ornament-local point (relative to globe center) into display 3D coordinates using gravity-aligned basis
+    inline Vec3 ornPoint(float lx, float ly, float lz) const {
+        return {
+            kGlobeCx + _ornR.x * lx + _ornU.x * ly + _ornF.x * lz,
+            kGlobeCy + _ornR.y * lx + _ornU.y * ly + _ornF.y * lz,
+            kGlobeCz + _ornR.z * lx + _ornU.z * ly + _ornF.z * lz
+        };
+    }
+
+    void updateOrnamentBasis(float gxDir, float gyDir, float gzDir, float dtSec) {
+        // Real-world UP in display space is opposite gravity
+        Vec3 u = {-gxDir, -gyDir, -gzDir};
+        float uLen = sqrtf(u.x * u.x + u.y * u.y + u.z * u.z);
+        if (uLen < 1e-4f) u = {0.0f, 1.0f, 0.0f};
+        else { u.x /= uLen; u.y /= uLen; u.z /= uLen; }
+
+        // Gently keep ornament front facing display +Z when screen isn't flat on its back/face,
+        // while parallel-transporting _ornF smoothly with zero gimbal lock at ANY roll/pitch/inversion!
+        Vec3 fHint = _ornF;
+        if (fabsf(u.z) < 0.85f) {
+            float w = 1.0f - expf(-3.5f * dtSec);
+            fHint.x += (0.0f - fHint.x) * w;
+            fHint.y += (0.0f - fHint.y) * w;
+            fHint.z += (1.0f - fHint.z) * w;
+        }
+        // Project fHint onto plane perpendicular to u
+        float dotFU = fHint.x * u.x + fHint.y * u.y + fHint.z * u.z;
+        Vec3 f = { fHint.x - u.x * dotFU, fHint.y - u.y * dotFU, fHint.z - u.z * dotFU };
+        float fLen = sqrtf(f.x * f.x + f.y * f.y + f.z * f.z);
+        if (fLen < 1e-4f) {
+            // Fallback orthogonal vector if fHint aligned with u
+            Vec3 ref = (fabsf(u.x) < 0.8f) ? Vec3{1.0f, 0.0f, 0.0f} : Vec3{0.0f, 1.0f, 0.0f};
+            f = {
+                u.y * ref.z - u.z * ref.y,
+                u.z * ref.x - u.x * ref.z,
+                u.x * ref.y - u.y * ref.x
+            };
+            fLen = sqrtf(f.x * f.x + f.y * f.y + f.z * f.z);
+        }
+        f.x /= fLen; f.y /= fLen; f.z /= fLen;
+
+        // Right-handed basis: R = U x F (upright: (0,1,0) x (0,0,1) = (1,0,0)), then F = R x U
+        Vec3 r = {
+            u.y * f.z - u.z * f.y,
+            u.z * f.x - u.x * f.z,
+            u.x * f.y - u.y * f.x
+        };
+        float rLen = sqrtf(r.x * r.x + r.y * r.y + r.z * r.z);
+        if (rLen > 1e-4f) { r.x /= rLen; r.y /= rLen; r.z /= rLen; }
+        f = {
+            r.y * u.z - r.z * u.y,
+            r.z * u.x - r.x * u.z,
+            r.x * u.y - r.y * u.x
+        };
+
+        _ornR = r;
+        _ornU = u;
+        _ornF = f;
     }
 
     void respawnFlakeInsideDome(int idx, bool randomY) {
@@ -1292,34 +1413,59 @@ private:
         f.settled = false;
     }
 
-    void updateEyeFilter(const EyeSample& sample, float dtSec, uint32_t nowMs) {
+    void updateEyeFilter(const EyeSample& sample, int16_t curYawTenths, int16_t curPitchTenths,
+                         float dtSec, uint32_t nowMs) {
+        constexpr float kDeg10ToRad = 3.14159265f / 1800.0f;
         _trackHz = sample.detHz;
         bool freshLock = sample.valid && (nowMs - sample.stampMs < 450);
         if (freshLock) {
             _lastLockMs = nowMs;
+            // Only incorporate each unique camera detection once into the base-frame viewer position estimate
+            if (sample.stampMs != _lastSampleMs) {
+                _lastSampleMs = sample.stampMs;
+                float capYawRad = static_cast<float>(sample.capYawTenths) * kDeg10ToRad;
+                float capPitchRad = static_cast<float>(sample.capPitchTenths) * kDeg10ToRad;
+                Vec3 measBase = headToBase({sample.rawEx, sample.rawEy, sample.rawEz}, capYawRad, capPitchRad);
+
+                if (!_hasWorldEye) {
+                    _worldEyeBase = measBase;
+                    _hasWorldEye = true;
+                } else {
+                    // Adaptive One-Euro smoothing in base frame: steady when viewer is still, snappy when leaning
+                    float dx = measBase.x - _worldEyeBase.x;
+                    float dy = measBase.y - _worldEyeBase.y;
+                    float dz = measBase.z - _worldEyeBase.z;
+                    float sp = sqrtf(dx * dx + dy * dy);
+                    float aXY = constrain(0.28f + sp * 0.06f, 0.28f, 0.85f);
+                    float aZ  = constrain(0.18f + fabsf(dz) * 0.03f, 0.18f, 0.70f);
+                    _worldEyeBase.x += dx * aXY;
+                    _worldEyeBase.y += dy * aXY;
+                    _worldEyeBase.z += dz * aZ;
+                }
+            }
         }
         _faceLockedUi = (nowMs - _lastLockMs < 600) && (_lastLockMs != 0);
 
         float gain = static_cast<float>(_depthGainPct) * 0.01f;
         float targetX, targetY, targetZ;
 
-        if (_faceLockedUi) {
-            // Map physical screen half-height eye coords into virtual diorama viewing space
+        if (_hasWorldEye) {
+            // Project persistent base-frame viewer position into CURRENT screen orientation via live servo angles!
+            // Continues tracking the user's true perspective even when servos move and eyes leave the camera FOV.
+            float curYawRad = static_cast<float>(curYawTenths) * kDeg10ToRad;
+            float curPitchRad = static_cast<float>(curPitchTenths) * kDeg10ToRad;
+            Vec3 eyeScreen = baseToHead(_worldEyeBase, curYawRad, curPitchRad);
+
             constexpr float kScale = 1.0f / 5.4f;
-            targetX = constrain(sample.rawEx * kScale * gain, -3.4f, 3.4f);
-            targetY = constrain(sample.rawEy * kScale * gain, -2.2f, 2.5f);
-            targetZ = constrain(sample.rawEz * kScale, 2.5f, 8.2f);
-        } else if (nowMs - _lastLockMs > 1800 || _lastLockMs == 0) {
-            // Gentle idle figure-8 showcase peek when no viewer is in front of StackChan
+            targetX = constrain(eyeScreen.x * kScale * gain, -5.2f, 5.2f);
+            targetY = constrain(eyeScreen.y * kScale * gain, -3.6f, 3.6f);
+            targetZ = constrain(eyeScreen.z * kScale, 1.85f, 8.5f);
+        } else {
+            // Gentle idle peek ONLY before the very first eye detection
             float t = nowMs * 0.00075f;
             targetX = sinf(t) * 0.72f;
             targetY = 0.14f + sinf(t * 2.0f) * 0.24f;
             targetZ = 4.65f + cosf(t * 0.65f) * 0.35f;
-        } else {
-            // Brief grace hold while face re-acquires
-            targetX = _eyeX;
-            targetY = _eyeY;
-            targetZ = _eyeZ;
         }
 
         if (!_eyeFilterInit) {
@@ -1330,15 +1476,15 @@ private:
             return;
         }
 
-        // Adaptive One-Euro-style smoothing: rock-steady when still, snappy when leaning!
+        // Fast, silky display-frame smoothing (~30 Hz servo steps stay ultra-fluid with zero lag!)
         float dx = targetX - _eyeX;
         float dy = targetY - _eyeY;
         float dz = targetZ - _eyeZ;
         float speedXY = sqrtf(dx * dx + dy * dy);
-        float cutoffXY = 4.2f + speedXY * 14.0f;
-        if (cutoffXY > 24.0f) cutoffXY = 24.0f;
+        float cutoffXY = _hasWorldEye ? (16.0f + speedXY * 18.0f) : 6.0f;
+        if (cutoffXY > 36.0f) cutoffXY = 36.0f;
         float alphaXY = 1.0f - expf(-cutoffXY * dtSec);
-        float alphaZ  = 1.0f - expf(-(2.8f + fabsf(dz) * 5.0f) * dtSec);
+        float alphaZ  = 1.0f - expf(-(12.0f + fabsf(dz) * 8.0f) * dtSec);
 
         _eyeX += dx * alphaXY;
         _eyeY += dy * alphaXY;
@@ -1373,11 +1519,12 @@ private:
         float linMag = sqrtf(linX * linX + linY * linY + linZ * linZ);
         float gyroMag = sqrtf(gx * gx + gy * gy + gz * gz);
 
-        // Normalize gravity direction for snow falling direction
+        // Normalize gravity direction & update gravity-aligned 3D ornament orientation basis
         float gLen = sqrtf(_gravX * _gravX + _gravY * _gravY + _gravZ * _gravZ);
         float gxDir = (gLen > 0.15f) ? (_gravX / gLen) : 0.0f;
         float gyDir = (gLen > 0.15f) ? (_gravY / gLen) : -1.0f;
         float gzDir = (gLen > 0.15f) ? (_gravZ / gLen) : 0.0f;
+        updateOrnamentBasis(gxDir, gyDir, gzDir, dtSec);
 
         // Manual shake trigger from web UI or double-tap
         float manualBurst = _manualShakePending;
@@ -1444,15 +1591,16 @@ private:
             float ry = f.y - kGlobeCy;
             float rz = f.z - kGlobeCz;
 
-            // Gentle swirling vortex tangent around vertical axis during a shake
-            float swirlVx = -rz * _swirl * 1.45f;
-            float swirlVz =  rx * _swirl * 1.45f;
+            // Gentle swirling vortex tangent around real-world gravity UP axis (_ornU) during a shake
+            float swirlVx = (_ornU.y * rz - _ornU.z * ry) * _swirl * 1.45f;
+            float swirlVy = (_ornU.z * rx - _ornU.x * rz) * _swirl * 1.45f;
+            float swirlVz = (_ornU.x * ry - _ornU.y * rx) * _swirl * 1.45f;
 
             // Calm drifting terminal velocity along true 3D gravity vector + gentle flutter
             float fallSpeed = (0.15f + 0.14f * f.mass) * (1.0f + _blizzard * 0.55f);
             float flutter = 0.08f + _blizzard * 0.24f;
             float targetVx = gxDir * fallSpeed + swirlVx + sloshX * f.mass + sinf(tSec * 1.7f + f.phase) * flutter;
-            float targetVy = gyDir * fallSpeed + sloshY * f.mass + cosf(tSec * 1.3f + f.phase * 1.3f) * (flutter * 0.5f);
+            float targetVy = gyDir * fallSpeed + swirlVy + sloshY * f.mass + cosf(tSec * 1.3f + f.phase * 1.3f) * (flutter * 0.5f);
             float targetVz = gzDir * fallSpeed + swirlVz + sloshZ * f.mass + cosf(tSec * 1.5f + f.phase * 0.8f) * flutter;
 
             f.vx = targetVx + (f.vx - targetVx) * drag;
@@ -1483,23 +1631,24 @@ private:
                 }
             }
 
-            // Floor recycling inside the snow dome (when upright) or upside-down dome ceiling!
-            if (f.y < kSnowFloorY + 0.02f) {
-                if (gyDir < -0.35f) {
-                    // Recycle seamlessly near top of dome so snow falls continuously!
-                    float ang = rand01() * 6.28318f;
-                    float rad = sqrtf(rand01()) * (maxR * 0.78f);
-                    float topY = sqrtf(fmaxf(0.01f, maxR2 - rad * rad));
-                    f.x = kGlobeCx + cosf(ang) * rad;
-                    f.z = kGlobeCz + sinf(ang) * rad;
-                    f.y = kGlobeCy + topY * (0.65f + rand01() * 0.30f);
-                    f.vx *= 0.25f;
-                    f.vy = -0.10f - rand01() * 0.10f;
-                    f.vz *= 0.25f;
-                } else {
-                    f.y = kSnowFloorY + 0.02f;
-                    if (f.vy < 0.0f) f.vy = -f.vy * 0.25f;
-                }
+            // Gravity-aligned snow floor recycling (works at ANY display tilt, roll, or upside-down!)
+            rx = f.x - kGlobeCx;
+            ry = f.y - kGlobeCy;
+            rz = f.z - kGlobeCz;
+            float heightUp = rx * _ornU.x + ry * _ornU.y + rz * _ornU.z;
+            if (heightUp < kLocalFloorY + 0.02f) {
+                // Recycle seamlessly near the gravity-top of the spherical dome so snow always falls downward!
+                float ang = rand01() * 6.28318f;
+                float rad = sqrtf(rand01()) * (maxR * 0.78f);
+                float topH = sqrtf(fmaxf(0.01f, maxR2 - rad * rad)) * (0.65f + rand01() * 0.30f);
+                Vec3 spawned = ornPoint(cosf(ang) * rad, topH, sinf(ang) * rad);
+                f.x = spawned.x;
+                f.y = spawned.y;
+                f.z = spawned.z;
+                float drop = 0.10f + rand01() * 0.10f;
+                f.vx = gxDir * drop;
+                f.vy = gyDir * drop;
+                f.vz = gzDir * drop;
             }
         }
     }
@@ -1598,37 +1747,38 @@ private:
         pushTri3D(a, c, d, r, g, bl, cullBack, ambient, depthBias);
     }
 
-    void pushBox3D(float cx, float cy, float cz, float hx, float hy, float hz,
-                   uint8_t r, uint8_t g, uint8_t b,
-                   uint8_t ribR, uint8_t ribG, uint8_t ribB) {
-        Vec3 p000{cx - hx, cy - hy, cz - hz};
-        Vec3 p100{cx + hx, cy - hy, cz - hz};
-        Vec3 p110{cx + hx, cy + hy, cz - hz};
-        Vec3 p010{cx - hx, cy + hy, cz - hz};
-        Vec3 p001{cx - hx, cy - hy, cz + hz};
-        Vec3 p101{cx + hx, cy - hy, cz + hz};
-        Vec3 p111{cx + hx, cy + hy, cz + hz};
-        Vec3 p011{cx - hx, cy + hy, cz + hz};
+    void pushOrnBox3D(float cx, float cy, float cz, float hx, float hy, float hz,
+                      uint8_t r, uint8_t g, uint8_t b,
+                      uint8_t ribR, uint8_t ribG, uint8_t ribB) {
+        Vec3 p000 = ornPoint(cx - hx, cy - hy, cz - hz);
+        Vec3 p100 = ornPoint(cx + hx, cy - hy, cz - hz);
+        Vec3 p110 = ornPoint(cx + hx, cy + hy, cz - hz);
+        Vec3 p010 = ornPoint(cx - hx, cy + hy, cz - hz);
+        Vec3 p001 = ornPoint(cx - hx, cy - hy, cz + hz);
+        Vec3 p101 = ornPoint(cx + hx, cy - hy, cz + hz);
+        Vec3 p111 = ornPoint(cx + hx, cy + hy, cz + hz);
+        Vec3 p011 = ornPoint(cx - hx, cy + hy, cz + hz);
 
-        // Front (+Z), Back (-Z), Right (+X), Left (-X), Top (+Y)
+        // Front (+Z), Back (-Z), Right (+X), Left (-X), Top (+Y), Bottom (-Y)
         pushQuad3D(p001, p101, p111, p011, r, g, b);
         pushQuad3D(p100, p000, p010, p110, r, g, b);
         pushQuad3D(p101, p100, p110, p111, r, g, b);
         pushQuad3D(p000, p001, p011, p010, r, g, b);
         pushQuad3D(p011, p111, p110, p010, r, g, b, true, 0.45f);
+        pushQuad3D(p000, p100, p101, p001, r, g, b, true, 0.28f);
 
         // Ribbon band slightly proud of top & front faces
         float rw = hx * 0.22f;
         float eps = 0.005f;
-        pushQuad3D({cx - rw, cy + hy + eps, cz + hz + eps},
-                   {cx + rw, cy + hy + eps, cz + hz + eps},
-                   {cx + rw, cy + hy + eps, cz - hz - eps},
-                   {cx - rw, cy + hy + eps, cz - hz - eps},
+        pushQuad3D(ornPoint(cx - rw, cy + hy + eps, cz + hz + eps),
+                   ornPoint(cx + rw, cy + hy + eps, cz + hz + eps),
+                   ornPoint(cx + rw, cy + hy + eps, cz - hz - eps),
+                   ornPoint(cx - rw, cy + hy + eps, cz - hz - eps),
                    ribR, ribG, ribB, false, 0.65f, -0.02f);
-        pushQuad3D({cx - rw, cy - hy, cz + hz + eps},
-                   {cx + rw, cy - hy, cz + hz + eps},
-                   {cx + rw, cy + hy + eps, cz + hz + eps},
-                   {cx - rw, cy + hy + eps, cz + hz + eps},
+        pushQuad3D(ornPoint(cx - rw, cy - hy, cz + hz + eps),
+                   ornPoint(cx + rw, cy - hy, cz + hz + eps),
+                   ornPoint(cx + rw, cy + hy + eps, cz + hz + eps),
+                   ornPoint(cx - rw, cy + hy + eps, cz + hz + eps),
                    ribR, ribG, ribB, true, 0.60f, -0.02f);
     }
 
@@ -1737,14 +1887,15 @@ private:
         if (!_drawList || !_flakes) return;
 
         // --------------------------------------------------------------------
-        // 1. 3D Wooden Pedestal Base (10-sided tapered mahogany cylinder + gold trim)
+        // 1. Gravity-Aligned 3D Mahogany & Gold Pedestal Collar (cradling bottom of snow mound)
         // --------------------------------------------------------------------
         constexpr int kBaseSegs = 10;
-        const float yBot = -0.98f;
-        const float yMid = -0.78f;
-        const float yTop = kSnowFloorY;
-        const float rBot = 0.78f;
+        const float yBot = -0.84f;
+        const float yMid = -0.70f;
+        const float yTop = kLocalFloorY;
+        const float rBot = 0.68f;
         const float rTop = 0.65f;
+        Vec3 botCenter = ornPoint(0.0f, yBot, 0.0f);
 
         for (int i = 0; i < kBaseSegs; ++i) {
             float a0 = (i * 6.2831853f) / kBaseSegs;
@@ -1752,70 +1903,69 @@ private:
             float c0 = cosf(a0), s0 = sinf(a0);
             float c1 = cosf(a1), s1 = sinf(a1);
 
-            Vec3 b0{kGlobeCx + c0 * rBot, yBot, kGlobeCz + s0 * rBot};
-            Vec3 b1{kGlobeCx + c1 * rBot, yBot, kGlobeCz + s1 * rBot};
-            Vec3 m0{kGlobeCx + c0 * (rBot * 0.91f), yMid, kGlobeCz + s0 * (rBot * 0.91f)};
-            Vec3 m1{kGlobeCx + c1 * (rBot * 0.91f), yMid, kGlobeCz + s1 * (rBot * 0.91f)};
-            Vec3 t0{kGlobeCx + c0 * rTop, yTop, kGlobeCz + s0 * rTop};
-            Vec3 t1{kGlobeCx + c1 * rTop, yTop, kGlobeCz + s1 * rTop};
+            Vec3 b0 = ornPoint(c0 * rBot, yBot, s0 * rBot);
+            Vec3 b1 = ornPoint(c1 * rBot, yBot, s1 * rBot);
+            Vec3 m0 = ornPoint(c0 * (rBot * 0.94f), yMid, s0 * (rBot * 0.94f));
+            Vec3 m1 = ornPoint(c1 * (rBot * 0.94f), yMid, s1 * (rBot * 0.94f));
+            Vec3 t0 = ornPoint(c0 * rTop, yTop, s0 * rTop);
+            Vec3 t1 = ornPoint(c1 * rTop, yTop, s1 * rTop);
 
-            // Lower mahogany skirt & upper collar (note outward winding in RH coords: b0->m0->m1->b1)
+            // Lower mahogany skirt, upper gold collar, and solid underside disc (visible when tilted/viewed from below!)
             pushQuad3D(b0, m0, m1, b1, 128, 62, 34, true, 0.30f);
-            pushQuad3D(m0, t0, t1, m1, 178, 126, 48, true, 0.36f); // Warm brass/gold upper rim!
+            pushQuad3D(m0, t0, t1, m1, 178, 126, 48, true, 0.36f);
+            pushTri3D(botCenter, b0, b1, 96, 46, 24, true, 0.28f);
         }
 
         // --------------------------------------------------------------------
-        // 2. 3D Snowy Floor Mound inside the glass globe
+        // 2. Gravity-Aligned 3D Snowy Floor Mound inside the glass globe
         // --------------------------------------------------------------------
         constexpr int kSnowSegs = 10;
-        const float rSnow = sqrtf(fmaxf(0.01f, kGlobeR * kGlobeR - (kSnowFloorY - kGlobeCy) * (kSnowFloorY - kGlobeCy))) - 0.02f;
-        Vec3 moundPeak{kGlobeCx, kSnowFloorY + 0.09f, kGlobeCz};
+        const float rSnow = sqrtf(fmaxf(0.01f, kGlobeR * kGlobeR - kLocalFloorY * kLocalFloorY)) - 0.02f;
+        Vec3 moundPeak = ornPoint(0.0f, kLocalFloorY + 0.09f, 0.0f);
         for (int i = 0; i < kSnowSegs; ++i) {
             float a0 = (i * 6.2831853f) / kSnowSegs;
             float a1 = ((i + 1) * 6.2831853f) / kSnowSegs;
-            Vec3 p0{kGlobeCx + cosf(a0) * rSnow, kSnowFloorY, kGlobeCz + sinf(a0) * rSnow};
-            Vec3 p1{kGlobeCx + cosf(a1) * rSnow, kSnowFloorY, kGlobeCz + sinf(a1) * rSnow};
-            // Upward-facing snow wedges (add tiny positive depthBias so tree/presents/snowman sort cleanly above floor)
+            Vec3 p0 = ornPoint(cosf(a0) * rSnow, kLocalFloorY, sinf(a0) * rSnow);
+            Vec3 p1 = ornPoint(cosf(a1) * rSnow, kLocalFloorY, sinf(a1) * rSnow);
             pushTri3D(moundPeak, p1, p0, 224, 238, 255, false, 0.62f, 0.08f);
         }
 
         // --------------------------------------------------------------------
-        // 3. True 3D Layered Christmas Pine Tree (centered slightly left at x=-0.10, z=-1.39)
+        // 3. Gravity-Aligned 3D Layered Christmas Pine Tree
         // --------------------------------------------------------------------
-        const float treeX = kGlobeCx - 0.10f;
-        const float treeZ = kGlobeCz - 0.04f;
-        const float trunkBot = kSnowFloorY + 0.04f;
-        const float trunkTop = kSnowFloorY + 0.24f;
+        const float treeX = -0.10f;
+        const float treeZ = -0.04f;
+        const float trunkBot = kLocalFloorY + 0.04f;
+        const float trunkTop = kLocalFloorY + 0.24f;
         const float trunkR = 0.075f;
 
         for (int i = 0; i < 6; ++i) {
             float a0 = (i * 6.2831853f) / 6.0f;
             float a1 = ((i + 1) * 6.2831853f) / 6.0f;
-            Vec3 b0{treeX + cosf(a0) * trunkR, trunkBot, treeZ + sinf(a0) * trunkR};
-            Vec3 b1{treeX + cosf(a1) * trunkR, trunkBot, treeZ + sinf(a1) * trunkR};
-            Vec3 t0{treeX + cosf(a0) * (trunkR * 0.8f), trunkTop, treeZ + sinf(a0) * (trunkR * 0.8f)};
-            Vec3 t1{treeX + cosf(a1) * (trunkR * 0.8f), trunkTop, treeZ + sinf(a1) * (trunkR * 0.8f)};
+            Vec3 b0 = ornPoint(treeX + cosf(a0) * trunkR, trunkBot, treeZ + sinf(a0) * trunkR);
+            Vec3 b1 = ornPoint(treeX + cosf(a1) * trunkR, trunkBot, treeZ + sinf(a1) * trunkR);
+            Vec3 t0 = ornPoint(treeX + cosf(a0) * (trunkR * 0.8f), trunkTop, treeZ + sinf(a0) * (trunkR * 0.8f));
+            Vec3 t1 = ornPoint(treeX + cosf(a1) * (trunkR * 0.8f), trunkTop, treeZ + sinf(a1) * (trunkR * 0.8f));
             pushQuad3D(b0, t0, t1, b1, 118, 68, 36, true, 0.34f);
         }
 
         struct ConeTier { float yBot, yTop, rad; uint8_t r, g, b; };
         static constexpr ConeTier kTiers[4] = {
-            { kSnowFloorY + 0.16f, kSnowFloorY + 0.52f, 0.44f, 18, 108, 52 },
-            { kSnowFloorY + 0.38f, kSnowFloorY + 0.72f, 0.36f, 22, 122, 58 },
-            { kSnowFloorY + 0.58f, kSnowFloorY + 0.90f, 0.27f, 26, 138, 66 },
-            { kSnowFloorY + 0.76f, kSnowFloorY + 1.07f, 0.18f, 32, 152, 76 },
+            { kLocalFloorY + 0.16f, kLocalFloorY + 0.52f, 0.44f, 18, 108, 52 },
+            { kLocalFloorY + 0.38f, kLocalFloorY + 0.72f, 0.36f, 22, 122, 58 },
+            { kLocalFloorY + 0.58f, kLocalFloorY + 0.90f, 0.27f, 26, 138, 66 },
+            { kLocalFloorY + 0.76f, kLocalFloorY + 1.07f, 0.18f, 32, 152, 76 },
         };
 
         constexpr int kConeSides = 8;
         for (int t = 0; t < 4; ++t) {
-            Vec3 apex{treeX, kTiers[t].yTop, treeZ};
+            Vec3 apex = ornPoint(treeX, kTiers[t].yTop, treeZ);
             float rotOff = t * 0.39f;
             for (int i = 0; i < kConeSides; ++i) {
                 float a0 = rotOff + (i * 6.2831853f) / kConeSides;
                 float a1 = rotOff + ((i + 1) * 6.2831853f) / kConeSides;
-                Vec3 p0{treeX + cosf(a0) * kTiers[t].rad, kTiers[t].yBot, treeZ + sinf(a0) * kTiers[t].rad};
-                Vec3 p1{treeX + cosf(a1) * kTiers[t].rad, kTiers[t].yBot, treeZ + sinf(a1) * kTiers[t].rad};
-                // Outward-facing cone facet
+                Vec3 p0 = ornPoint(treeX + cosf(a0) * kTiers[t].rad, kTiers[t].yBot, treeZ + sinf(a0) * kTiers[t].rad);
+                Vec3 p1 = ornPoint(treeX + cosf(a1) * kTiers[t].rad, kTiers[t].yBot, treeZ + sinf(a1) * kTiers[t].rad);
                 pushTri3D(apex, p1, p0, kTiers[t].r, kTiers[t].g, kTiers[t].b, true, 0.28f);
             }
         }
@@ -1823,10 +1973,10 @@ private:
         // Glowing 3D Golden Star Topper
         {
             float sx, sy, sc;
-            float starY = kSnowFloorY + 1.12f;
-            if (project(treeX, starY, treeZ, sx, sy, sc) && _drawCount < 358) {
+            Vec3 starP = ornPoint(treeX, kLocalFloorY + 1.12f, treeZ);
+            if (project(starP.x, starP.y, starP.z, sx, sy, sc) && _drawCount < 358) {
                 auto& item = _drawList[_drawCount++];
-                item.depth2 = dist2FromEye(treeX, starY, treeZ) - 0.04f;
+                item.depth2 = dist2FromEye(starP.x, starP.y, starP.z) - 0.04f;
                 item.kind = DRAW_STAR;
                 item.x0 = static_cast<int16_t>(lroundf(sx));
                 item.y0 = static_cast<int16_t>(lroundf(sy));
@@ -1842,15 +1992,15 @@ private:
         for (int i = 0; i < kNumLights; ++i) {
             if (_drawCount >= 358) break;
             const auto& b = _lights[i];
+            Vec3 lp = ornPoint(b.x, b.y, b.z);
             float sx, sy, sc;
-            if (!project(b.x, b.y, b.z, sx, sy, sc)) continue;
+            if (!project(lp.x, lp.y, lp.z, sx, sy, sc)) continue;
 
             float wave = 0.5f + 0.5f * sinf(twPhase + b.phaseOff * 0.55f);
             float br = 0.42f + 0.58f * wave;
             const Rgb& col = kPalette[b.colorIdx];
             auto& item = _drawList[_drawCount++];
-            // Slight negative bias keeps bulbs sitting right on the pine surface
-            item.depth2 = dist2FromEye(b.x, b.y, b.z) - 0.03f;
+            item.depth2 = dist2FromEye(lp.x, lp.y, lp.z) - 0.03f;
             item.kind = DRAW_BULB;
             item.x0 = static_cast<int16_t>(lroundf(sx));
             item.y0 = static_cast<int16_t>(lroundf(sy));
@@ -1867,46 +2017,52 @@ private:
         }
 
         // --------------------------------------------------------------------
-        // 4. Cute 3D Snowman (to the right & slightly forward: x=+0.34, z=-1.14)
+        // 4. Gravity-Aligned Cute 3D Snowman
         // --------------------------------------------------------------------
-        const float smX = kGlobeCx + 0.34f;
-        const float smZ = kGlobeCz + 0.20f;
-        const float smY0 = kSnowFloorY + 0.13f;
+        const float smX = 0.34f;
+        const float smZ = 0.20f;
+        const float smY0 = kLocalFloorY + 0.13f;
         const float smY1 = smY0 + 0.19f;
         const float smY2 = smY1 + 0.145f;
 
         uint16_t snowBody = _spr.color565(212, 228, 248);
         uint16_t snowHi   = _spr.color565(250, 253, 255);
-        pushSphereDot(smX, smY0, smZ, 0.135f, snowBody, snowHi);
-        pushSphereDot(smX, smY1, smZ, 0.100f, snowBody, snowHi);
-        pushSphereDot(smX, smY2, smZ, 0.075f, snowBody, snowHi);
+        Vec3 pS0 = ornPoint(smX, smY0, smZ);
+        Vec3 pS1 = ornPoint(smX, smY1, smZ);
+        Vec3 pS2 = ornPoint(smX, smY2, smZ);
+        pushSphereDot(pS0.x, pS0.y, pS0.z, 0.135f, snowBody, snowHi);
+        pushSphereDot(pS1.x, pS1.y, pS1.z, 0.100f, snowBody, snowHi);
+        pushSphereDot(pS2.x, pS2.y, pS2.z, 0.075f, snowBody, snowHi);
 
         // Red scarf ring between torso & head
-        pushSphereDot(smX, smY1 + 0.088f, smZ + 0.02f, 0.068f, _spr.color565(215, 36, 52), 0, -0.015f);
+        Vec3 pScarf = ornPoint(smX, smY1 + 0.088f, smZ + 0.02f);
+        pushSphereDot(pScarf.x, pScarf.y, pScarf.z, 0.068f, _spr.color565(215, 36, 52), 0, -0.015f);
 
-        // 3D Carrot Nose pointing forward (+Z) & tiny coal eyes!
-        Vec3 noseBaseL{smX - 0.016f, smY2 - 0.008f, smZ + 0.068f};
-        Vec3 noseBaseR{smX + 0.016f, smY2 - 0.008f, smZ + 0.068f};
-        Vec3 noseBaseT{smX,          smY2 + 0.016f, smZ + 0.068f};
-        Vec3 noseTip  {smX + 0.010f, smY2 - 0.005f, smZ + 0.155f};
+        // 3D Carrot Nose & coal eyes
+        Vec3 noseBaseL = ornPoint(smX - 0.016f, smY2 - 0.008f, smZ + 0.068f);
+        Vec3 noseBaseR = ornPoint(smX + 0.016f, smY2 - 0.008f, smZ + 0.068f);
+        Vec3 noseBaseT = ornPoint(smX,          smY2 + 0.016f, smZ + 0.068f);
+        Vec3 noseTip   = ornPoint(smX + 0.010f, smY2 - 0.005f, smZ + 0.155f);
         pushTri3D(noseBaseL, noseBaseR, noseTip, 255, 132, 24, false, 0.55f, -0.025f);
         pushTri3D(noseBaseR, noseBaseT, noseTip, 255, 152, 36, false, 0.65f, -0.025f);
         pushTri3D(noseBaseT, noseBaseL, noseTip, 235, 112, 18, false, 0.45f, -0.025f);
 
-        pushSphereDot(smX - 0.026f, smY2 + 0.024f, smZ + 0.066f, 0.013f, _spr.color565(18, 22, 32), 0, -0.025f);
-        pushSphereDot(smX + 0.026f, smY2 + 0.024f, smZ + 0.066f, 0.013f, _spr.color565(18, 22, 32), 0, -0.025f);
+        Vec3 pEyeL = ornPoint(smX - 0.026f, smY2 + 0.024f, smZ + 0.066f);
+        Vec3 pEyeR = ornPoint(smX + 0.026f, smY2 + 0.024f, smZ + 0.066f);
+        pushSphereDot(pEyeL.x, pEyeL.y, pEyeL.z, 0.013f, _spr.color565(18, 22, 32), 0, -0.025f);
+        pushSphereDot(pEyeR.x, pEyeR.y, pEyeR.z, 0.013f, _spr.color565(18, 22, 32), 0, -0.025f);
 
         // Cute 3D black top hat
-        pushBox3D(smX, smY2 + 0.068f, smZ, 0.082f, 0.012f, 0.082f, 34, 38, 48, 200, 34, 48);
-        pushBox3D(smX, smY2 + 0.118f, smZ, 0.052f, 0.044f, 0.052f, 28, 32, 42, 215, 38, 52);
+        pushOrnBox3D(smX, smY2 + 0.068f, smZ, 0.082f, 0.012f, 0.082f, 34, 38, 48, 200, 34, 48);
+        pushOrnBox3D(smX, smY2 + 0.118f, smZ, 0.052f, 0.044f, 0.052f, 28, 32, 42, 215, 38, 52);
 
         // --------------------------------------------------------------------
-        // 5. 3D Wrapped Christmas Presents on the snow floor
+        // 5. Gravity-Aligned 3D Wrapped Christmas Presents on the snow floor
         // --------------------------------------------------------------------
-        pushBox3D(kGlobeCx - 0.34f, kSnowFloorY + 0.095f, kGlobeCz + 0.25f,
-                  0.095f, 0.080f, 0.095f, 212, 36, 52, 255, 214, 58);
-        pushBox3D(kGlobeCx + 0.04f, kSnowFloorY + 0.085f, kGlobeCz + 0.34f,
-                  0.085f, 0.070f, 0.085f, 38, 128, 230, 240, 246, 255);
+        pushOrnBox3D(-0.34f, kLocalFloorY + 0.095f, 0.25f,
+                     0.095f, 0.080f, 0.095f, 212, 36, 52, 255, 214, 58);
+        pushOrnBox3D(0.04f, kLocalFloorY + 0.085f, 0.34f,
+                     0.085f, 0.070f, 0.085f, 38, 128, 230, 240, 246, 255);
 
         // --------------------------------------------------------------------
         // 6. 140 True-3D Swirling Snowflakes inside the spherical glass dome!
@@ -2014,7 +2170,8 @@ private:
         s.fillCircle(cx, cy, 2, coreCol);
     }
 
-    void renderScene3D(const EyeSample& sample, float fps, uint32_t nowMs) {
+    void renderScene3D(const EyeSample& sample, int16_t yawTenths, int16_t pitchTenths,
+                       float fps, uint32_t nowMs) {
         auto& s = _spr;
 
         // 1. Recessed 3D diorama box & distant stars
@@ -2116,6 +2273,7 @@ private:
                 case DIAG_CAM_ERR:   snprintf(diagBuf, sizeof(diagBuf), "CAM 0x%X", static_cast<unsigned>(_lastInitErr & 0xFFFF)); break;
                 case DIAG_RUNNING:
                     if (_faceLockedUi) snprintf(diagBuf, sizeof(diagBuf), "LOCK %u%% %s", static_cast<unsigned>(_lastFaceProbPct), _lastUsedZoomOut ? ".5x" : "1x");
+                    else if (_hasWorldEye) snprintf(diagBuf, sizeof(diagBuf), "MEM Y%+d P%+d", yawTenths / 10, pitchTenths / 10);
                     else               snprintf(diagBuf, sizeof(diagBuf), "SCAN P:%u%%", static_cast<unsigned>(_lastFaceProbPct));
                     break;
             }
@@ -2132,10 +2290,11 @@ private:
             s.print(diagBuf);
         }
 
-        // 5. Minimal HUD: eye-lock status dot top-left + FPS top-right
+        // 5. Minimal HUD: eye-lock status dot top-left (Green=Live Eye, Cyan=Servo Memory, Amber=Scanning) + FPS top-right
         uint16_t dotCol = !_camRunning
             ? s.color565(255, 70, 70)
-            : (_faceLockedUi ? s.color565(64, 245, 130) : s.color565(240, 185, 55));
+            : (_faceLockedUi ? s.color565(64, 245, 130)
+                             : (_hasWorldEye ? s.color565(76, 210, 255) : s.color565(240, 185, 55)));
         s.fillCircle(10, 11, 3, dotCol);
         s.setTextSize(1);
         s.setTextColor(s.color565(140, 185, 225));
@@ -2144,6 +2303,8 @@ private:
             s.printf("CAM ERR 0x%X", static_cast<unsigned>(_lastInitErr & 0xFFFF));
         } else if (_faceLockedUi) {
             s.printf("3D EYE %.0fHz", _trackHz);
+        } else if (_hasWorldEye) {
+            s.printf("3D MEM Y%+d P%+d", yawTenths / 10, pitchTenths / 10);
         } else {
             s.print("3D SNOWGLOBE");
         }

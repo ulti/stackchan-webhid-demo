@@ -402,7 +402,7 @@
 <div id="remoteShell">
 
 <header>
-  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.7rem;font-weight:700;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 6px">v0.9.10</span></h1>
+  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.7rem;font-weight:700;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 6px">v0.9.11</span></h1>
   <div class="row" style="flex-wrap:nowrap">
     <button id="btnConnectBle" class="primary">Connect BLE</button>
     <button id="btnOpenTools" onclick="toggleToolsDrawer(true)">⚙ Tools</button>
@@ -618,7 +618,7 @@
 
       <!-- Firmware Flasher -->
       <div class="card" id="flashCard">
-        <h2><span>Firmware Flasher (v0.9.10 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
+        <h2><span>Firmware Flasher (v0.9.11 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
         <div class="row" style="margin-bottom:8px">
           <button id="btnFlashBle" class="primary" onclick="flashViaBleOta()" disabled>⚡ Flash via BLE OTA</button>
           <button id="btnBootMode" onclick="enterBootloader()" disabled>Reboot to Download</button>
@@ -1189,7 +1189,11 @@ function updateConnUi() {
 
 async function enterBootloader() {
   if (!isConnected()) return;
-  flashLog('Sending command to reboot into Download Mode...');
+  flashLog('Stopping camera/AI & rebooting into Download Mode...');
+  if (curScreenMode === 4 || curScreenMode === 5 || curScreenMode === 6) {
+    await sendOut(new Uint8Array([0x0E, 3]));
+    await new Promise(r => setTimeout(r, 300));
+  }
   await sendOut(new Uint8Array([0xFE, 0xB0, 0x07]));
   setTimeout(() => {
     flashLog('StackChan should now be in Download Mode (screen off). Tap Flash!');
@@ -2988,10 +2992,10 @@ async function flashViaBleOta() {
   {
     const stopCamFrame = new Uint8Array(1 + PAYLOAD_LEN);
     stopCamFrame[0] = VENDOR_MAGIC;
-    stopCamFrame[1] = 0x0E; // CMD_SET_SCREEN_MODE -> 3 (Xmas Tree, exits Security Cam / Video Call cleanly)
+    stopCamFrame[1] = 0x0E; // CMD_SET_SCREEN_MODE -> 3 (Xmas Tree, exits Security Cam / Video Call / 3D Globe cleanly)
     stopCamFrame[2] = 3;
     try { await bleWriteRaw(stopCamFrame, true); } catch (_) {}
-    await new Promise(r => setTimeout(r, 450));
+    await new Promise(r => setTimeout(r, 650));
   }
   bleOtaRunning = true;
   bleTxQueue = [];
