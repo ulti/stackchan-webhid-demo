@@ -580,26 +580,30 @@
 
   <!-- Motorized Photosphere Deck -->
   <div id="deck-sphere" class="deck-pane">
-    <div class="row" style="justify-content:space-between;flex-wrap:nowrap;gap:5px;margin-bottom:5px">
-      <button id="btnSphereDome" class="primary" onclick="startPhotosphere('dome')" style="flex:1.15;padding:6px 4px;font-size:0.73rem">🌐 Full Dome</button>
-      <button id="btnSpherePano" onclick="startPhotosphere('pano')" style="flex:1;padding:6px 4px;font-size:0.73rem">🏞 Quick Pano</button>
-      <button id="btnSphereStop" class="danger" onclick="stopPhotosphere()" style="display:none;flex:0.85;padding:6px 4px;font-size:0.73rem">⏹ Stop</button>
-      <button id="btnSphereView" onclick="toggleSphereViewMode()" style="padding:6px 7px;font-size:0.72rem" title="Cycle between 3D 360° viewer, Flat map, and Last captured photo">🌐 360°</button>
-      <button id="btnSphereSave" onclick="downloadPhotosphereJpg()" disabled style="padding:6px 8px;font-size:0.72rem" title="Download 2048×1024 360° Photo Sphere JPEG with XMP metadata">💾 360°</button>
-      <button id="btnSphereRaw" onclick="downloadPhotosphereRawZip()" disabled style="padding:6px 7px;font-size:0.72rem" title="Download raw 640×480 JPGs + exact servo/IMU metadata.json as a .zip for offline calibration &amp; splat testing">📦 Raw</button>
+    <div class="row" style="justify-content:space-between;flex-wrap:nowrap;gap:4px;margin-bottom:5px">
+      <button id="btnSphereDome" class="primary" onclick="startPhotosphere('dome')" style="flex:1.05;padding:6px 4px;font-size:0.72rem" title="Unidirectional 24-shot full dome (~30s)">🌐 Dome</button>
+      <button id="btnSphereUltra" onclick="startPhotosphere('ultra')" style="flex:1.05;padding:6px 4px;font-size:0.72rem" title="Unidirectional 36-shot 50%-overlap ultra-dense dome (~44s)">✨ Ultra</button>
+      <button id="btnSpherePano" onclick="startPhotosphere('pano')" style="flex:0.95;padding:6px 4px;font-size:0.72rem" title="Unidirectional 10-shot wide horizon panorama (~12s)">🏞 Pano</button>
+      <button id="btnSphereStop" class="danger" onclick="stopPhotosphere()" style="display:none;flex:1;padding:6px 4px;font-size:0.72rem">⏹ Stop</button>
+      <button id="btnSphereView" onclick="toggleSphereViewMode()" style="padding:6px 7px;font-size:0.71rem" title="Cycle between 3D 360° viewer, Flat map, Last photo, and Depth map">🌐 360°</button>
+      <button id="btnSphereSave" onclick="downloadPhotosphereJpg()" disabled style="padding:6px 7px;font-size:0.71rem" title="Download 2048×1024 360° Photo Sphere JPEG with GPano XMP metadata">💾 360°</button>
     </div>
-    <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:nowrap;gap:6px;margin-bottom:4px">
-      <span id="sphereStatus" style="font-size:0.7rem;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1">Ready · Connect BLE &amp; tap Full Dome or Quick Pano</span>
-      <button id="btnSphereAlign" onclick="realignAndStitchSphere()" disabled style="padding:3px 7px;font-size:0.69rem" title="Auto-align overlapping seams &amp; match exposure">✨ Align</button>
+    <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:nowrap;gap:4px;margin-bottom:4px">
+      <span id="sphereStatus" style="font-size:0.7rem;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1">Ready · Connect BLE &amp; tap Dome, Ultra, or Load Raw .zip</span>
+      <button id="btnSphereRaw" onclick="downloadPhotosphereRawZip()" disabled style="padding:3px 6px;font-size:0.68rem" title="Download raw 640×480 JPGs + servo/IMU metadata.json as .zip">📦 Raw</button>
+      <button id="btnSphereLoad" onclick="$('sphereZipInput')?.click()" style="padding:3px 6px;font-size:0.68rem" title="Load a previously saved raw photosphere .zip to restitch offline">📂 Load</button>
+      <input type="file" id="sphereZipInput" accept=".zip,application/zip" style="display:none" onchange="loadPhotosphereRawZip(this)" />
+      <button id="btnSphereAlign" onclick="realignAndStitchSphere()" disabled style="padding:3px 6px;font-size:0.68rem" title="Re-run Huber 3-DoF alignment, exposure match &amp; photometric seam-cut">✨ Align</button>
     </div>
     <div class="bar-wrap" style="height:5px;margin-bottom:5px"><div class="bar" id="sphereProgressBar" style="width:0%;background:linear-gradient(90deg,#4cc9f0,#2dd4bf,#ffd166)"></div></div>
-    <div class="row" style="justify-content:space-between;flex-wrap:nowrap;gap:5px;font-size:0.69rem;color:var(--muted)">
-      <span style="white-space:nowrap">FOV <b id="sphereFovVal" style="color:var(--text)">51°</b></span>
-      <input type="range" id="sphereFovSlider" min="36" max="68" step="0.5" value="51" oninput="onSphereFovInput(this.value)" style="flex:1;height:15px" />
-      <label style="display:inline-flex;align-items:center;gap:2px;white-space:nowrap" title="Lock GC0308 exposure &amp; white balance after Shot #1"><input type="checkbox" id="chkSphereAeLock" checked />AE</label>
-      <label style="display:inline-flex;align-items:center;gap:2px;white-space:nowrap" title="Equalize brightness across overlapping shots"><input type="checkbox" id="chkSphereExpMatch" checked onchange="restitchSpherePreview()" />Exp</label>
+    <div class="row" style="justify-content:space-between;flex-wrap:nowrap;gap:4px;font-size:0.68rem;color:var(--muted)">
+      <span style="white-space:nowrap">FOV <b id="sphereFovVal" style="color:var(--text)">46.5°</b></span>
+      <input type="range" id="sphereFovSlider" min="36" max="68" step="0.5" value="46.5" oninput="onSphereFovInput(this.value)" style="flex:1;height:15px" />
+      <label style="display:inline-flex;align-items:center;gap:2px;white-space:nowrap" title="Lock GC0308 exposure &amp; white balance after center metering"><input type="checkbox" id="chkSphereAeLock" checked />AE</label>
+      <label style="display:inline-flex;align-items:center;gap:2px;white-space:nowrap" title="GC0308 radial vignette lift + overlap RGB exposure equalization"><input type="checkbox" id="chkSphereExpMatch" checked onchange="restitchSpherePreview()" />Exp</label>
+      <label style="display:inline-flex;align-items:center;gap:2px;white-space:nowrap" title="Path 2: Estimate close-up gimbal parallax depth (2.8cm lever arm) + subtle 3D parallax view"><input type="checkbox" id="chkSphereParallax" onchange="restitchSpherePreview()" />3D</label>
       <label style="display:inline-flex;align-items:center;gap:2px;white-space:nowrap" title="Flip yaw direction if needed"><input type="checkbox" id="chkSphereFlipYaw" onchange="restitchSpherePreview()" />⇄Y</label>
-      <select id="sphereExpSelect" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:7px;padding:2px 4px;font-size:0.68rem">
+      <select id="sphereExpSelect" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:7px;padding:2px 3px;font-size:0.67rem">
         <option value="0" selected>☀3×</option>
         <option value="1">🌙4×</option>
         <option value="2">🌤1×</option>
@@ -4225,25 +4229,40 @@ function stopSingAlong(notifyDevice = true) {
 }
 
 // ============================================================================
-// Motorized Photosphere Mode: Automated Capture, NCC Alignment, Spherical
-// Equirectangular Stitcher, Interactive 360° WebGL Viewer & GPano XMP Export
+// Motorized Photosphere Mode: Automated Unidirectional Capture, Huber 3-DoF
+// Alignment, Photometric Minimum-Error Seam-Cut, Smoothstep 2-Band Laplacian,
+// Path 2 Gimbal-Parallax 3D Depth, Interactive WebGL Viewer & Raw ZIP I/O
 // ============================================================================
 const sphereCanvas = $('sphereCanvas');
+const SPHERE_DEFAULT_HFOV = 46.5;
+const SPHERE_K1 = -0.04;         // Measured GC0308 mild barrel distortion
+const SPHERE_VIG_BOOST = 0.14;   // Soft-knee radial corner lift
+const SPHERE_LEVER_F = 0.028;    // StackChan ~2.8cm forward gimbal lever arm
+const SPHERE_LEVER_U = -0.012;   // GC0308 bezel offset below pitch axis
+
 let sphereRunning = false;
 let sphereAbort = false;
-let sphereShots = []; // [{ rgba, w, h, gray160, yawDeg, pitchDeg, dYaw, dPitch, gR, gG, gB, kb }]
+let sphereShots = []; // [{ rgba, w, h, gray160, yawDeg, pitchDeg, ax, ay, az, dYaw, dPitch, dRoll, gR, gG, gB, kb, jpgBytes, blobUrl }]
 let spherePendingMeta = new Map(); // frameId -> { yawDeg, pitchDeg, ax, ay, az }
 let sphereShotWaiter = null; // { resolve, reject, timer }
-let sphereViewMode = '360'; // '360' or 'flat'
+let sphereViewMode = '360'; // '360', 'flat', 'photo', 'depth'
 let sphereViewYaw = 0;      // radians
-let sphereViewPitch = 0.22; // radians
+let sphereViewPitch = 0.20; // radians
 let sphereViewFovDeg = 72;  // vertical FOV for interactive 360° viewer
-let sphereEqCanvas = null;  // Offscreen equirectangular canvas (preview 1200x600)
+let sphereEqCanvas = null;  // Offscreen equirectangular canvas (1024x512 POT)
+let sphereDepthCanvas = null; // Offscreen inverse-depth map (256x128 POT) for Path 2 3D parallax
+let sphereInvDepth256 = null; // Float32Array(256*128) in [0..3.0]
+let sphereSeamLabels256 = null; // Int16Array(256*128) cached photometric seam map
 let sphereGl = null;
 let sphereGlProg = null;
 let sphereGlTex = null;
+let sphereGlDepthTex = null;
 let sphereGlTexDirty = true;
+let sphereGlDepthDirty = true;
 let sphereFovDebounce = null;
+let sphereParallaxVelX = 0;
+let sphereParallaxVelY = 0;
+let sphereParallaxAnim = 0;
 
 function setSphereStatus(msg, pct = null) {
   if ($('sphereStatus')) $('sphereStatus').textContent = msg;
@@ -4254,14 +4273,17 @@ function setSphereStatus(msg, pct = null) {
 
 function updateSphereButtons() {
   if ($('btnSphereDome'))  $('btnSphereDome').style.display  = sphereRunning ? 'none' : '';
+  if ($('btnSphereUltra')) $('btnSphereUltra').style.display = sphereRunning ? 'none' : '';
   if ($('btnSpherePano'))  $('btnSpherePano').style.display  = sphereRunning ? 'none' : '';
   if ($('btnSphereStop'))  $('btnSphereStop').style.display  = sphereRunning ? '' : 'none';
   if ($('btnSphereSave'))  $('btnSphereSave').disabled  = sphereRunning || sphereShots.length === 0;
   if ($('btnSphereRaw'))   $('btnSphereRaw').disabled   = sphereRunning || sphereShots.length === 0;
+  if ($('btnSphereLoad'))  $('btnSphereLoad').disabled  = sphereRunning;
   if ($('btnSphereAlign')) $('btnSphereAlign').disabled = sphereRunning || sphereShots.length < 2;
   if ($('btnSphereView')) {
     $('btnSphereView').textContent = (sphereViewMode === '360') ? '🌐 360°'
-      : (sphereViewMode === 'flat' ? '🗺 Flat' : '📷 Photo');
+      : (sphereViewMode === 'flat' ? '🗺 Flat'
+      : (sphereViewMode === 'depth' ? '🧊 Depth' : '📷 Photo'));
   }
 }
 
@@ -4279,7 +4301,6 @@ function showLatestSpherePhoto() {
 function updateSphereStageDisplay() {
   if (activeRemoteTab !== 'sphere') return;
   if (sphereRunning) {
-    // During capture: show the most recently taken photo live!
     if (sphereShots.length > 0) {
       showLatestSpherePhoto();
     } else {
@@ -4297,7 +4318,7 @@ function updateSphereStageDisplay() {
     if ($('camImg')) $('camImg').style.display = 'none';
     if ($('camPlaceholder')) {
       $('camPlaceholder').style.display = 'block';
-      $('camPlaceholder').innerHTML = '<strong>🌐 Motorized Photosphere</strong><br><span style="font-size:0.75rem">Tap <b>Full Dome</b> (~24 shots, 30s) or <b>Quick Pano</b> (9 shots, 11s) below.</span>';
+      $('camPlaceholder').innerHTML = '<strong>🌐 Motorized Photosphere</strong><br><span style="font-size:0.75rem">Tap <b>Dome</b> (24 shots), <b>Ultra</b> (36 shots, 50% overlap), <b>Pano</b> (10 shots), or <b>📂 Load</b> a saved raw .zip.</span>';
     }
     return;
   }
@@ -4308,7 +4329,11 @@ function updateSphereStageDisplay() {
     if ($('camImg')) $('camImg').style.display = 'none';
     if ($('camPlaceholder')) $('camPlaceholder').style.display = 'none';
     if (sphereCanvas) sphereCanvas.style.display = 'block';
-    if ($('camLiveLabel')) $('camLiveLabel').textContent = (sphereViewMode === '360') ? '3D 360°' : 'FLAT MAP';
+    if ($('camLiveLabel')) {
+      const use3d = !!$('chkSphereParallax')?.checked && !!sphereDepthCanvas;
+      $('camLiveLabel').textContent = (sphereViewMode === '360') ? (use3d ? '3D PARALLAX' : '3D 360°')
+        : (sphereViewMode === 'depth' ? 'DEPTH MAP' : 'FLAT MAP');
+    }
     renderSphereViewer();
   }
 }
@@ -4324,8 +4349,10 @@ function onSphereTabVisibility(visible) {
 }
 
 function toggleSphereViewMode() {
+  const hasDepth = !!sphereDepthCanvas && !!$('chkSphereParallax')?.checked;
   if (sphereViewMode === '360') sphereViewMode = 'flat';
-  else if (sphereViewMode === 'flat') sphereViewMode = 'photo';
+  else if (sphereViewMode === 'flat') sphereViewMode = hasDepth ? 'depth' : 'photo';
+  else if (sphereViewMode === 'depth') sphereViewMode = 'photo';
   else sphereViewMode = '360';
   updateSphereButtons();
   updateSphereStageDisplay();
@@ -4335,7 +4362,7 @@ function onSphereFovInput(val) {
   if ($('sphereFovVal')) $('sphereFovVal').textContent = `${parseFloat(val).toFixed(1).replace(/\.0$/, '')}°`;
   if (sphereShots.length === 0) return;
   if (sphereFovDebounce) clearTimeout(sphereFovDebounce);
-  sphereFovDebounce = setTimeout(() => restitchSpherePreview(), 80);
+  sphereFovDebounce = setTimeout(() => restitchSpherePreview(), 90);
 }
 
 function onSpherePhotoMeta(frameId, yawDeg, pitchDeg, ax, ay, az) {
@@ -4370,52 +4397,56 @@ function sendSphereMoveHead(yawDeg, pitchDeg, speed = 560) {
   sendOut(pkt);
 }
 
+// Unidirectional left->right ring plans: eliminates ~5-6 deg CW/CCW yaw gear backlash!
 function buildSpherePlan(mode) {
   if (mode === 'pano') {
-    // 9-shot wide ~305° horizon panorama starting dead-center for clean AE/AWB metering
+    // 10-shot wide horizon panorama (26 deg step -> ~44% overlap)
     return [
-      { yaw:    0, pitch: 8 },
-      { yaw:   30, pitch: 8 },
-      { yaw:   60, pitch: 8 },
-      { yaw:   90, pitch: 8 },
+      { yaw: -114, pitch: 8 }, { yaw: -88, pitch: 8 }, { yaw: -62, pitch: 8 },
+      { yaw:  -36, pitch: 8 }, { yaw: -10, pitch: 8 }, { yaw:  16, pitch: 8 },
+      { yaw:   42, pitch: 8 }, { yaw:  68, pitch: 8 }, { yaw:  94, pitch: 8 },
       { yaw:  120, pitch: 8 },
-      { yaw:  -30, pitch: 8 },
-      { yaw:  -60, pitch: 8 },
-      { yaw:  -90, pitch: 8 },
-      { yaw: -120, pitch: 8 },
     ];
   }
-  // Full Dome (~305° horizontal × ~110° vertical upper hemisphere, serpentine path, 24 shots)
+  if (mode === 'ultra') {
+    // 36-shot Ultra Dense Dome (~50% H & ~45% V overlap for spotless photometric seams & 3D parallax!)
+    return [
+      // Ring 0 (pitch 4°, 11 shots, 23° step)
+      { yaw: -114, pitch:  4 }, { yaw: -91, pitch:  4 }, { yaw: -68, pitch:  4 },
+      { yaw:  -45, pitch:  4 }, { yaw: -22, pitch:  4 }, { yaw:   1, pitch:  4 },
+      { yaw:   24, pitch:  4 }, { yaw:  47, pitch:  4 }, { yaw:  70, pitch:  4 },
+      { yaw:   93, pitch:  4 }, { yaw: 116, pitch:  4 },
+      // Ring 1 (pitch 23°, 10 shots, 25° step)
+      { yaw: -113, pitch: 23 }, { yaw: -88, pitch: 23 }, { yaw: -63, pitch: 23 },
+      { yaw:  -38, pitch: 23 }, { yaw: -13, pitch: 23 }, { yaw:  12, pitch: 23 },
+      { yaw:   37, pitch: 23 }, { yaw:  62, pitch: 23 }, { yaw:  87, pitch: 23 },
+      { yaw:  112, pitch: 23 },
+      // Ring 2 (pitch 43°, 8 shots, 32° step)
+      { yaw: -112, pitch: 43 }, { yaw: -80, pitch: 43 }, { yaw: -48, pitch: 43 },
+      { yaw:  -16, pitch: 43 }, { yaw:  16, pitch: 43 }, { yaw:  48, pitch: 43 },
+      { yaw:   80, pitch: 43 }, { yaw: 112, pitch: 43 },
+      // Ring 3 (pitch 64°, 5 shots, 52° step)
+      { yaw: -104, pitch: 64 }, { yaw: -52, pitch: 64 }, { yaw:   0, pitch: 64 },
+      { yaw:   52, pitch: 64 }, { yaw: 104, pitch: 64 },
+      // Zenith cap (pitch 84°, 2 orthogonal shots)
+      { yaw:  -45, pitch: 84 }, { yaw:  45, pitch: 84 },
+    ];
+  }
+  // Full Dome (24 shots, unidirectional left->right rings, ~38-40% overlap)
   return [
-    // Center anchor + Ring 0 right (pitch 6°)
-    { yaw:    0, pitch:  6 },
-    { yaw:   30, pitch:  6 },
-    { yaw:   60, pitch:  6 },
-    { yaw:   90, pitch:  6 },
-    { yaw:  120, pitch:  6 },
-    // Ring 1 serpentine right -> left (pitch 33°, 8 shots)
-    { yaw:  120, pitch: 33 },
-    { yaw:   86, pitch: 33 },
-    { yaw:   52, pitch: 33 },
-    { yaw:   17, pitch: 33 },
-    { yaw:  -17, pitch: 33 },
-    { yaw:  -52, pitch: 33 },
-    { yaw:  -86, pitch: 33 },
-    { yaw: -120, pitch: 33 },
-    // Ring 0 left (pitch 6°, 4 shots)
-    { yaw: -120, pitch:  6 },
-    { yaw:  -90, pitch:  6 },
-    { yaw:  -60, pitch:  6 },
-    { yaw:  -30, pitch:  6 },
-    // Ring 2 left -> right (pitch 60°, 5 shots — wider yaw spacing by 1/cos(60°))
-    { yaw: -108, pitch: 60 },
-    { yaw:  -54, pitch: 60 },
-    { yaw:    0, pitch: 60 },
-    { yaw:   54, pitch: 60 },
-    { yaw:  108, pitch: 60 },
-    // Zenith cap (pitch 85°, 2 orthogonal orientations)
-    { yaw:   45, pitch: 85 },
-    { yaw:  -45, pitch: 85 },
+    // Ring 0 (pitch 6°, 9 shots)
+    { yaw: -114, pitch:  6 }, { yaw: -85, pitch:  6 }, { yaw: -56, pitch:  6 },
+    { yaw:  -27, pitch:  6 }, { yaw:   2, pitch:  6 }, { yaw:  31, pitch:  6 },
+    { yaw:   60, pitch:  6 }, { yaw:  89, pitch:  6 }, { yaw: 118, pitch:  6 },
+    // Ring 1 (pitch 30°, 8 shots)
+    { yaw: -112, pitch: 30 }, { yaw: -80, pitch: 30 }, { yaw: -48, pitch: 30 },
+    { yaw:  -16, pitch: 30 }, { yaw:  16, pitch: 30 }, { yaw:  48, pitch: 30 },
+    { yaw:   80, pitch: 30 }, { yaw: 112, pitch: 30 },
+    // Ring 2 (pitch 56°, 5 shots)
+    { yaw: -106, pitch: 56 }, { yaw: -53, pitch: 56 }, { yaw:   0, pitch: 56 },
+    { yaw:   53, pitch: 56 }, { yaw: 106, pitch: 56 },
+    // Zenith cap (pitch 83°, 2 orthogonal shots)
+    { yaw:  -45, pitch: 83 }, { yaw:  45, pitch: 83 },
   ];
 }
 
@@ -4436,7 +4467,7 @@ async function decodeJpegToShotData(jpgBytes) {
   ctx.drawImage(img, 0, 0, w, h);
   const rgba = ctx.getImageData(0, 0, w, h).data;
 
-  // 160x120 grayscale proxy for ultra-fast NCC seam alignment
+  // 160x120 grayscale proxy for ultra-fast Huber 3-DoF NCC alignment
   const gw = 160, gh = 120;
   const gc = document.createElement('canvas');
   gc.width = gw; gc.height = gh;
@@ -4498,6 +4529,9 @@ async function startPhotosphere(mode) {
   for (const old of sphereShots) { if (old.blobUrl) URL.revokeObjectURL(old.blobUrl); }
   sphereShots = [];
   sphereEqCanvas = null;
+  sphereDepthCanvas = null;
+  sphereInvDepth256 = null;
+  sphereSeamLabels256 = null;
   spherePendingMeta.clear();
   sphereViewMode = '360';
   curScreenMode = 4;
@@ -4513,34 +4547,47 @@ async function startPhotosphere(mode) {
   if ($('camMetaPill')) $('camMetaPill').textContent = `0/${plan.length}`;
   updateSphereStageDisplay();
 
-  // Move to Shot #1 and let servos settle BEFORE initializing GC0308 + locking AE/AWB on Shot #1's actual view!
-  setSphereStatus('Aiming at center & settling...', 2);
-  sendSphereMoveHead(plan[0].yaw, plan[0].pitch, 500);
-  await new Promise(r => setTimeout(r, 700));
-  setSphereStatus('Initializing GC0308 Full VGA & metering...', 5);
+  // Aim at center (0°, 12°) to meter & lock AE/AWB cleanly on the scene center first
+  setSphereStatus('Metering at center & locking AE/AWB...', 2);
+  sendSphereMoveHead(0, 12, 520);
+  await new Promise(r => setTimeout(r, 650));
   sendSphereCmd(1, qual, expMode, lockAe ? 1 : 0);
   await new Promise(r => setTimeout(r, 950));
 
-  let prevYaw = plan[0].yaw;
+  // Pre-load yaw gears from -120° so even Shot #1 approaches in +yaw direction!
+  setSphereStatus('Rewinding to start & pre-loading gears...', 5);
+  sendSphereMoveHead(-120, plan[0].pitch, 620);
+  await new Promise(r => setTimeout(r, 700));
+  let prevYaw = -120;
   let prevPitch = plan[0].pitch;
 
   try {
     for (let idx = 0; idx < plan.length; idx++) {
       if (sphereAbort || !isConnected()) break;
       const wp = plan[idx];
-      const travel = Math.max(Math.abs(wp.yaw - prevYaw), Math.abs(wp.pitch - prevPitch));
-      if (idx > 0) {
-        sendSphereMoveHead(wp.yaw, wp.pitch, 520);
-        const settleMs = Math.max(460, Math.min(980, Math.round(360 + travel * 4.8)));
-        setSphereStatus(`Moving & settling ${wp.yaw >= 0 ? '+' : ''}${wp.yaw}°, ${wp.pitch}° (${idx + 1}/${plan.length})...`, ((idx + 0.2) / plan.length) * 90);
-        await new Promise(r => setTimeout(r, settleMs));
+
+      // Whenever wrapping back to start a new ring, rewind past -120° so every shot enters in +yaw (zero gear backlash!)
+      if (wp.yaw < prevYaw - 20) {
+        setSphereStatus(`Rewinding ring (${idx + 1}/${plan.length})...`, ((idx + 0.1) / plan.length) * 88);
+        sendSphereMoveHead(-120, wp.pitch, 640);
+        const rewindMs = Math.max(580, Math.min(1050, Math.round(420 + Math.abs(-120 - prevYaw) * 2.5)));
+        await new Promise(r => setTimeout(r, rewindMs));
+        prevYaw = -120;
+        prevPitch = wp.pitch;
+        if (sphereAbort || !isConnected()) break;
       }
+
+      const travel = Math.max(Math.abs(wp.yaw - prevYaw), Math.abs(wp.pitch - prevPitch));
+      sendSphereMoveHead(wp.yaw, wp.pitch, 520);
+      const settleMs = Math.max(440, Math.min(920, Math.round(350 + travel * 4.5)));
+      setSphereStatus(`Aiming ${wp.yaw >= 0 ? '+' : ''}${wp.yaw}°, ${wp.pitch}° (${idx + 1}/${plan.length})...`, ((idx + 0.3) / plan.length) * 88);
+      await new Promise(r => setTimeout(r, settleMs));
       if (sphereAbort || !isConnected()) break;
 
       let res = null;
       for (let attempt = 0; attempt < 2; attempt++) {
         if (sphereAbort) break;
-        setSphereStatus(`Waiting for IMU steady & capturing ${idx + 1}/${plan.length}...`, ((idx + 0.5) / plan.length) * 90);
+        setSphereStatus(`IMU steady & capturing ${idx + 1}/${plan.length}...`, ((idx + 0.55) / plan.length) * 88);
         const pShot = waitForOneSphereShot(8500);
         sendSphereCmd(2, qual, expMode, 0);
         try {
@@ -4563,10 +4610,12 @@ async function startPhotosphere(mode) {
         ax: res.meta ? res.meta.ax : 0,
         ay: res.meta ? res.meta.ay : 1,
         az: res.meta ? res.meta.az : 0,
+        hasImu: !!res.meta,
         cmdYaw: wp.yaw,
         cmdPitch: wp.pitch,
         dYaw: 0,
         dPitch: 0,
+        dRoll: 0,
         gR: 1, gG: 1, gB: 1,
         kb: res.jpgBytes.length / 1024
       };
@@ -4574,9 +4623,8 @@ async function startPhotosphere(mode) {
       prevYaw = wp.yaw;
       prevPitch = wp.pitch;
 
-      // Show the most recently taken full-res photo immediately in the app!
       if ($('camMetaPill')) $('camMetaPill').textContent = `${idx + 1}/${plan.length} · ${shot.kb.toFixed(0)}KB`;
-      setSphereStatus(`Photo ${idx + 1}/${plan.length} (${measYaw.toFixed(1)}°, ${measPitch.toFixed(1)}° · ${shot.kb.toFixed(0)} KB)`, ((idx + 1) / plan.length) * 90);
+      setSphereStatus(`Photo ${idx + 1}/${plan.length} (${measYaw.toFixed(1)}°, ${measPitch.toFixed(1)}° · ${shot.kb.toFixed(0)} KB)`, ((idx + 1) / plan.length) * 88);
       showLatestSpherePhoto();
     }
 
@@ -4587,17 +4635,7 @@ async function startPhotosphere(mode) {
     }
 
     if (!sphereAbort && sphereShots.length >= 2) {
-      setSphereStatus(`Aligning & stitching ${sphereShots.length} photos into 3D Photosphere...`, 94);
-      await new Promise(r => setTimeout(r, 30));
-      const alignInfo = alignSphereShots();
-      if ($('chkSphereExpMatch')?.checked) equalizeSphereExposure();
-      sphereViewMode = '360';
-      sphereViewYaw = 0;
-      sphereViewPitch = 0.22;
-      sphereRunning = false;
-      stitchSpherePreview(false);
-      updateSphereStageDisplay();
-      setSphereStatus(`3D Photosphere ready! ${sphereShots.length} shots · ${alignInfo} · Drag to look around`, 100);
+      await runFullSpherePipeline();
     } else if (!sphereAbort && sphereShots.length === 1) {
       sphereViewMode = '360';
       sphereRunning = false;
@@ -4623,407 +4661,1048 @@ async function startPhotosphere(mode) {
   }
 }
 
-// Compute camera basis vectors (f=forward, r=right, u=up) for (yawRad, pitchRad)
-function sphereCamBasis(yawRad, pitchRad) {
-  const cy = Math.cos(yawRad), sy = Math.sin(yawRad);
-  const cp = Math.cos(pitchRad), sp = Math.sin(pitchRad);
+async function runFullSpherePipeline() {
+  setSphereStatus(`Huber 3-DoF aligning ${sphereShots.length} photos...`, 91);
+  await new Promise(r => setTimeout(r, 20));
+  const alignInfo = alignSphereShots();
+
+  if ($('chkSphereExpMatch')?.checked) {
+    setSphereStatus('Equalizing vignette & RGB exposure...', 94);
+    await new Promise(r => setTimeout(r, 15));
+    equalizeSphereExposure();
+  }
+  setSphereStatus('Computing Photometric Seam-Cut & 2-Band blend...', 97);
+  await new Promise(r => setTimeout(r, 15));
+  sphereViewMode = '360';
+  sphereViewYaw = 0;
+  sphereViewPitch = 0.20;
+  sphereRunning = false;
+  stitchSpherePreview(false);
+  updateSphereButtons();
+  updateSphereStageDisplay();
+  const modeTag = $('chkSphereParallax')?.checked ? ' · 3D Depth' : '';
+  setSphereStatus(`Ready! ${sphereShots.length} shots · ${alignInfo}${modeTag}`, 100);
+}
+
+// ============================================================================
+// Calibrated GC0308 Optics, BMI270 IMU Pitch/Roll & 3-DoF Camera Math
+// ============================================================================
+function getShotBaseAngles(shot, yawSign) {
+  const yawDeg = shot.yawDeg * yawSign;
+  const ax = shot.ax ?? 0, ay = shot.ay ?? 1, az = shot.az ?? 0;
+  const gn = Math.hypot(ax, ay, az);
+  const hasRealImu = (shot.hasImu !== false) && gn > 0.5 && !(ax === 0 && ay === 1 && az === 0);
+  if (hasRealImu) {
+    const pitchDeg = Math.atan2(az / gn, ay / gn) * (180 / Math.PI);
+    const rollDeg = -Math.asin(Math.max(-1, Math.min(1, ax / gn))) * (180 / Math.PI);
+    return { yawDeg, pitchDeg, rollDeg };
+  }
+  return { yawDeg, pitchDeg: shot.pitchDeg, rollDeg: 0 };
+}
+
+function sphereCamBasis3(yawDeg, pitchDeg, rollDeg = 0) {
+  const y = yawDeg * (Math.PI / 180);
+  const p = pitchDeg * (Math.PI / 180);
+  const r = rollDeg * (Math.PI / 180);
+  const cy = Math.cos(y), sy = Math.sin(y);
+  const cp = Math.cos(p), sp = Math.sin(p);
+  const cr = Math.cos(r), sr = Math.sin(r);
+  const fx = cp * sy, fy = sp, fz = cp * cy;
+  const r0x = cy, r0y = 0, r0z = -sy;
+  const u0x = -sp * sy, u0y = cp, u0z = -sp * cy;
   return {
-    fx: cp * sy, fy: sp,  fz: cp * cy,
-    rx: cy,      ry: 0,   rz: -sy,
-    ux: -sp * sy, uy: cp, uz: -sp * cy,
+    fx, fy, fz,
+    rx: cr * r0x + sr * u0x, ry: cr * r0y + sr * u0y, rz: cr * r0z + sr * u0z,
+    ux: -sr * r0x + cr * u0x, uy: -sr * r0y + cr * u0y, uz: -sr * r0z + cr * u0z,
   };
 }
 
 function getSphereFocalPx(imgW) {
-  const hfovDeg = parseFloat($('sphereFovSlider')?.value || '51');
+  const hfovDeg = parseFloat($('sphereFovSlider')?.value || String(SPHERE_DEFAULT_HFOV));
   const halfRad = (hfovDeg * 0.5) * Math.PI / 180;
   return (imgW * 0.5) / Math.tan(halfRad);
 }
 
-// Automatic coarse-to-fine NCC seam alignment in spherical (dYaw, dPitch) space
+// Fast soft-knee vignette + RGB gain helper (lifts corners & matches exposure without blowing highlights!)
+function applySoftKneeGain(val, vigBoostR2, gain) {
+  let v = val;
+  if (vigBoostR2 > 0) {
+    const t = v * (1 / 255);
+    v = v * (1 + vigBoostR2 * (1 - t * t));
+    if (v > 255) v = 255;
+  }
+  if (gain !== 1) {
+    const t = v * (1 / 255);
+    v = v * (1 + (gain - 1) * (1 - t * t * t));
+  }
+  return v < 0 ? 0 : (v > 255 ? 255 : v);
+}
+
+// Huber-Robust 3-DoF (dYaw, dPitch, dRoll) Alignment with +-8 deg backlash recovery
 function alignSphereShots() {
   const n = sphereShots.length;
   if (n < 2) return 'No overlap';
   const yawSign = $('chkSphereFlipYaw')?.checked ? -1 : 1;
   const f160 = getSphereFocalPx(160);
+  const k1 = SPHERE_K1;
   const gw = 160, gh = 120;
 
-  function sampleGray(shot, u, v) {
+  const baseYaw = new Float64Array(n);
+  const basePitch = new Float64Array(n);
+  const baseRoll = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = getShotBaseAngles(sphereShots[i], yawSign);
+    baseYaw[i] = a.yawDeg;
+    basePitch[i] = a.pitchDeg;
+    baseRoll[i] = a.rollDeg;
+  }
+
+  function sampleGray(g, u, v) {
     const x0 = Math.floor(u), y0 = Math.floor(v);
     if (x0 < 0 || y0 < 0 || x0 >= gw - 1 || y0 >= gh - 1) return -1;
     const fx = u - x0, fy = v - y0;
-    const g = shot.gray160;
     const i00 = y0 * gw + x0;
-    const a = g[i00] * (1 - fx) + g[i00 + 1] * fx;
-    const b = g[i00 + gw] * (1 - fx) + g[i00 + gw + 1] * fx;
-    return a * (1 - fy) + b * fy;
+    return (g[i00] * (1 - fx) + g[i00 + 1] * fx) * (1 - fy) +
+           (g[i00 + gw] * (1 - fx) + g[i00 + gw + 1] * fx) * fy;
   }
 
-  // Pairwise overlap measurements
+  // Precompute sample grid coords (14 x 11 = 154 rays per shot)
+  const gxList = [], gyList = [];
+  for (let gy = 10; gy <= 110; gy += 10) {
+    for (let gx = 12; gx <= 148; gx += 10) {
+      gxList.push(gx); gyList.push(gy);
+    }
+  }
+  const numGrid = gxList.length;
+  // Pre-undistort normalized camera-frame rays once (independent of pose!)
+  const rayCx = new Float64Array(numGrid);
+  const rayCy = new Float64Array(numGrid);
+  const rayInv = new Float64Array(numGrid);
+  for (let g = 0; g < numGrid; g++) {
+    const xd = (gxList[g] - 80) / f160;
+    const yd = (60 - gyList[g]) / f160;
+    let x = xd, y = yd;
+    for (let it = 0; it < 3; it++) {
+      const sc = 1 + k1 * (x * x + y * y);
+      x = xd / sc; y = yd / sc;
+    }
+    rayCx[g] = x; rayCy[g] = y;
+    rayInv[g] = 1 / Math.hypot(x, y, 1);
+  }
+
   const edges = [];
-  const deg2rad = Math.PI / 180;
   for (let i = 0; i < n; i++) {
     const si = sphereShots[i];
-    const yi = (si.yawDeg * yawSign) * deg2rad;
-    const pi = si.pitchDeg * deg2rad;
-    const bi = sphereCamBasis(yi, pi);
+    const bi = sphereCamBasis3(baseYaw[i], basePitch[i], baseRoll[i]);
+    const dxAll = new Float64Array(numGrid);
+    const dyAll = new Float64Array(numGrid);
+    const dzAll = new Float64Array(numGrid);
+    const viAll = new Float64Array(numGrid);
+    for (let g = 0; g < numGrid; g++) {
+      const cx = rayCx[g], cy = rayCy[g], inv = rayInv[g];
+      dxAll[g] = (bi.fx + cx * bi.rx + cy * bi.ux) * inv;
+      dyAll[g] = (bi.fy + cx * bi.ry + cy * bi.uy) * inv;
+      dzAll[g] = (bi.fz + cx * bi.rz + cy * bi.uz) * inv;
+      viAll[g] = si.gray160[gyList[g] * gw + gxList[g]];
+    }
 
     for (let j = i + 1; j < n; j++) {
       const sj = sphereShots[j];
-      const yj = (sj.yawDeg * yawSign) * deg2rad;
-      const pj = sj.pitchDeg * deg2rad;
-      const bj = sphereCamBasis(yj, pj);
-      const dotF = bi.fx * bj.fx + bi.fy * bj.fy + bi.fz * bj.fz;
-      if (dotF < 0.72) continue; // > ~44 deg apart -> insufficient overlap
+      const bj = sphereCamBasis3(baseYaw[j], basePitch[j], baseRoll[j]);
+      if (bi.fx * bj.fx + bi.fy * bj.fy + bi.fz * bj.fz < 0.68) continue;
 
-      // Collect sample rays in shot i that also project inside shot j
-      const samples = [];
-      for (let gy = 14; gy <= gh - 14; gy += 11) {
-        for (let gx = 16; gx <= gw - 16; gx += 14) {
-          const cx = (gx - gw * 0.5) / f160;
-          const cy = (gh * 0.5 - gy) / f160;
-          const invL = 1 / Math.hypot(cx, cy, 1);
-          const dx = (bi.fx + cx * bi.rx + cy * bi.ux) * invL;
-          const dy = (bi.fy + cx * bi.ry + cy * bi.uy) * invL;
-          const dz = (bi.fz + cx * bi.rz + cy * bi.uz) * invL;
-          const cz = dx * bj.fx + dy * bj.fy + dz * bj.fz;
-          if (cz <= 0.35) continue;
-          const uj = gw * 0.5 + f160 * ((dx * bj.rx + dy * bj.ry + dz * bj.rz) / cz);
-          const vj = gh * 0.5 - f160 * ((dx * bj.ux + dy * bj.uy + dz * bj.uz) / cz);
-          if (uj >= 12 && uj <= gw - 13 && vj >= 12 && vj <= gh - 13) {
-            samples.push({ dx, dy, dz, valI: si.gray160[gy * gw + gx] });
-          }
+      // Filter candidate rays overlapping shot j (wide margin for backlash recovery)
+      const sDx = [], sDy = [], sDz = [], sVi = [];
+      for (let g = 0; g < numGrid; g++) {
+        const dx = dxAll[g], dy = dyAll[g], dz = dzAll[g];
+        const cz = dx * bj.fx + dy * bj.fy + dz * bj.fz;
+        if (cz <= 0.65) continue;
+        const cx = (dx * bj.rx + dy * bj.ry + dz * bj.rz) / cz;
+        const cy = (dx * bj.ux + dy * bj.uy + dz * bj.uz) / cz;
+        const r2 = cx * cx + cy * cy;
+        if (r2 >= 0.75) continue;
+        const dist = 1 + k1 * r2;
+        const u0 = 80 + f160 * cx * dist;
+        const v0 = 60 - f160 * cy * dist;
+        if (u0 >= -18 && u0 <= 178 && v0 >= -10 && v0 <= 130) {
+          sDx.push(dx); sDy.push(dy); sDz.push(dz); sVi.push(viAll[g]);
         }
       }
-      if (samples.length < 18) continue;
+      const mCnt = sDx.length;
+      if (mCnt < 18) continue;
 
-      // Check texture variance in shot i overlap (skip flat blank walls/ceilings)
-      let meanI = 0;
-      for (const s of samples) meanI += s.valI;
-      meanI /= samples.length;
-      let varI = 0;
-      for (const s of samples) { const d = s.valI - meanI; varI += d * d; }
-      if (varI / samples.length < 45) continue;
-
-      const evalNcc = (dyDeg, dpDeg) => {
-        const bTest = sphereCamBasis(yj + dyDeg * deg2rad, pj + dpDeg * deg2rad);
-        let sumJ = 0, cnt = 0;
-        const valsJ = new Float32Array(samples.length);
-        for (let k = 0; k < samples.length; k++) {
-          const s = samples[k];
-          const cz = s.dx * bTest.fx + s.dy * bTest.fy + s.dz * bTest.fz;
-          if (cz <= 0.3) return -1;
-          const uj = gw * 0.5 + f160 * ((s.dx * bTest.rx + s.dy * bTest.ry + s.dz * bTest.rz) / cz);
-          const vj = gh * 0.5 - f160 * ((s.dx * bTest.ux + s.dy * bTest.uy + s.dz * bTest.uz) / cz);
-          const v = sampleGray(sj, uj, vj);
-          if (v < 0) return -1;
-          valsJ[k] = v;
-          sumJ += v;
+      const valsJ = new Float64Array(mCnt);
+      const validMask = new Uint8Array(mCnt);
+      const evalNcc = (ddy, ddp, ddr) => {
+        const bt = sphereCamBasis3(baseYaw[j] + ddy, basePitch[j] + ddp, baseRoll[j] + ddr);
+        let sumI = 0, sumJ = 0, cnt = 0;
+        for (let k = 0; k < mCnt; k++) {
+          const dx = sDx[k], dy = sDy[k], dz = sDz[k];
+          const cz = dx * bt.fx + dy * bt.fy + dz * bt.fz;
+          if (cz <= 0.65) { validMask[k] = 0; continue; }
+          const cx = (dx * bt.rx + dy * bt.ry + dz * bt.rz) / cz;
+          const cy = (dx * bt.ux + dy * bt.uy + dz * bt.uz) / cz;
+          const r2 = cx * cx + cy * cy;
+          if (r2 >= 0.75) { validMask[k] = 0; continue; }
+          const dist = 1 + k1 * r2;
+          const u = 80 + f160 * cx * dist;
+          const v = 60 - f160 * cy * dist;
+          if (u < 4 || u > 155 || v < 4 || v > 115) { validMask[k] = 0; continue; }
+          const val = sampleGray(sj.gray160, u, v);
+          if (val < 0) { validMask[k] = 0; continue; }
+          validMask[k] = 1;
+          valsJ[k] = val;
+          sumI += sVi[k];
+          sumJ += val;
           cnt++;
         }
-        if (cnt < 16) return -1;
-        const meanJ = sumJ / cnt;
-        let num = 0, denJ = 0;
-        for (let k = 0; k < samples.length; k++) {
-          const di = samples[k].valI - meanI;
-          const dj = valsJ[k] - meanJ;
-          num += di * dj;
-          denJ += dj * dj;
+        if (cnt < 18) return -1;
+        const meanI = sumI / cnt, meanJ = sumJ / cnt;
+        let num = 0, va = 0, vb = 0;
+        for (let k = 0; k < mCnt; k++) {
+          if (!validMask[k]) continue;
+          const a = sVi[k] - meanI, b = valsJ[k] - meanJ;
+          num += a * b; va += a * a; vb += b * b;
         }
-        if (denJ < 30 * cnt) return -1;
-        return num / Math.sqrt(varI * denJ);
+        if (va < 35 * cnt || vb < 35 * cnt) return -1;
+        return num / Math.sqrt(va * vb);
       };
 
-      // Coarse search +-4.5 deg (step 0.75 deg) -> Fine search +-0.9 deg (step 0.15 deg)
-      let bestDy = 0, bestDp = 0, bestNcc = evalNcc(0, 0);
-      const cosP = Math.max(0.25, Math.cos(pj));
-      const yawRange = Math.min(8.0, 4.5 / cosP);
-      const yawStep = Math.min(1.2, 0.75 / cosP);
-      for (let dp = -4.5; dp <= 4.501; dp += 0.75) {
-        for (let dy = -yawRange; dy <= yawRange + 0.001; dy += yawStep) {
-          const ncc = evalNcc(dy, dp);
-          if (ncc > bestNcc) { bestNcc = ncc; bestDy = dy; bestDp = dp; }
+      let bestSc = evalNcc(0, 0, 0), bestDy = 0, bestDp = 0, bestDr = 0;
+      const cosP = Math.max(0.25, Math.cos(basePitch[j] * Math.PI / 180));
+      const yr = Math.min(14.0, 8.0 / cosP);
+      const ys = Math.min(1.8, 1.0 / cosP);
+
+      // Coarse yaw/pitch search
+      for (let ddp = -2.5; ddp <= 2.51; ddp += 0.8) {
+        for (let ddy = -yr; ddy <= yr + 0.01; ddy += ys) {
+          const sc = evalNcc(ddy, ddp, 0);
+          if (sc > bestSc) { bestSc = sc; bestDy = ddy; bestDp = ddp; }
         }
       }
-      const cDy = bestDy, cDp = bestDp;
-      for (let dp = cDp - 0.9; dp <= cDp + 0.901; dp += 0.15) {
-        for (let dy = cDy - yawStep; dy <= cDy + yawStep + 0.001; dy += Math.max(0.15, yawStep * 0.2)) {
-          const ncc = evalNcc(dy, dp);
-          if (ncc > bestNcc) { bestNcc = ncc; bestDy = dy; bestDp = dp; }
+      // Fine yaw/pitch search
+      const cy = bestDy, cp = bestDp;
+      const ysFine = Math.max(0.2, ys * 0.2);
+      for (let ddp = cp - 0.8; ddp <= cp + 0.81; ddp += 0.2) {
+        for (let ddy = cy - ys; ddy <= cy + ys + 0.01; ddy += ysFine) {
+          const sc = evalNcc(ddy, ddp, 0);
+          if (sc > bestSc) { bestSc = sc; bestDy = ddy; bestDp = ddp; }
         }
+      }
+      // Fine roll search (+-1.5 deg)
+      const fy2 = bestDy, fp2 = bestDp;
+      for (let ddr = -1.5; ddr <= 1.51; ddr += 0.3) {
+        const sc = evalNcc(fy2, fp2, ddr);
+        if (sc > bestSc) { bestSc = sc; bestDr = ddr; }
       }
 
-      if (bestNcc >= 0.48) {
-        // Note: shifting j by (bestDy, bestDp) makes j match i, i.e. (dYaw[j] - dYaw[i]) ≈ bestDy
-        edges.push({ i, j, dy: bestDy, dp: bestDp, w: Math.pow(bestNcc, 2) });
+      if (bestSc >= 0.65) {
+        edges.push({ i, j, dy: bestDy, dp: bestDp, dr: bestDr, w: Math.pow(bestSc, 4) });
       }
     }
   }
 
-  // Global least-squares relaxation anchored at shot 0 with gentle spring prior toward encoder angles
-  const dYaw = new Float64Array(n);
-  const dPitch = new Float64Array(n);
-  const wPrior = 0.08;
-  for (let iter = 0; iter < 35; iter++) {
-    for (let k = 1; k < n; k++) {
-      let numY = 0, numP = 0, den = wPrior;
-      for (const e of edges) {
-        if (e.j === k) {
-          numY += e.w * (dYaw[e.i] + e.dy);
-          numP += e.w * (dPitch[e.i] + e.dp);
-          den += e.w;
-        } else if (e.i === k) {
-          numY += e.w * (dYaw[e.j] - e.dy);
-          numP += e.w * (dPitch[e.j] - e.dp);
-          den += e.w;
-        }
+  // Huber IRLS (6 re-weight rounds x 30 Gauss-Seidel passes) to downweight close-parallax outliers
+  const dY = new Float64Array(n), dP = new Float64Array(n), dR = new Float64Array(n);
+  const hw = new Float64Array(edges.length);
+  for (let irls = 0; irls < 6; irls++) {
+    for (let eIdx = 0; eIdx < edges.length; eIdx++) {
+      const e = edges[eIdx];
+      if (irls === 0) {
+        hw[eIdx] = e.w;
+      } else {
+        const ry = Math.abs((dY[e.j] - dY[e.i]) - e.dy);
+        const rp = Math.abs((dP[e.j] - dP[e.i]) - e.dp);
+        const err = Math.hypot(ry * 0.7, rp);
+        hw[eIdx] = e.w * (err <= 0.8 ? 1.0 : (0.8 / err));
       }
-      dYaw[k] = Math.max(-7, Math.min(7, numY / den));
-      dPitch[k] = Math.max(-6, Math.min(6, numP / den));
+    }
+    for (let iter = 0; iter < 30; iter++) {
+      for (let k = 1; k < n; k++) {
+        let ny = 0, np = 0, nr = 0;
+        let dyDen = 0.02, dpDen = 0.22, drDen = 0.45;
+        for (let eIdx = 0; eIdx < edges.length; eIdx++) {
+          const e = edges[eIdx], w = hw[eIdx];
+          if (e.j === k) {
+            ny += w * (dY[e.i] + e.dy); np += w * (dP[e.i] + e.dp); nr += w * (dR[e.i] + e.dr);
+            dyDen += w; dpDen += w; drDen += w;
+          } else if (e.i === k) {
+            ny += w * (dY[e.j] - e.dy); np += w * (dP[e.j] - e.dp); nr += w * (dR[e.j] - e.dr);
+            dyDen += w; dpDen += w; drDen += w;
+          }
+        }
+        dY[k] = Math.max(-10, Math.min(10, ny / dyDen));
+        dP[k] = Math.max(-3.5, Math.min(3.5, np / dpDen));
+        dR[k] = Math.max(-2.5, Math.min(2.5, nr / drDen));
+      }
     }
   }
 
   let avgShift = 0;
   for (let k = 0; k < n; k++) {
-    sphereShots[k].dYaw = dYaw[k];
-    sphereShots[k].dPitch = dPitch[k];
-    avgShift += Math.hypot(dYaw[k], dPitch[k]);
+    sphereShots[k].dYaw = dY[k];
+    sphereShots[k].dPitch = dP[k];
+    sphereShots[k].dRoll = dR[k];
+    avgShift += Math.hypot(dY[k], dP[k]);
   }
   avgShift /= n;
-  return `${edges.length} seams aligned (avg ${avgShift.toFixed(1)}°)`;
+  return `${edges.length} seams (avg ${avgShift.toFixed(1)}°)`;
 }
 
-// Per-shot RGB gain equalization across overlapping pairs
+// Per-shot RGB log-gain equalization on vignette-corrected midtones (gentle prior, highlight-safe)
 function equalizeSphereExposure() {
   const n = sphereShots.length;
   if (n < 2) return;
   const yawSign = $('chkSphereFlipYaw')?.checked ? -1 : 1;
-  const deg2rad = Math.PI / 180;
-  const fPx = getSphereFocalPx(sphereShots[0].w);
+  const k1 = SPHERE_K1;
+  const bases = sphereShots.map(s => {
+    const a = getShotBaseAngles(s, yawSign);
+    return sphereCamBasis3(a.yawDeg + (s.dYaw || 0), a.pitchDeg + (s.dPitch || 0), a.rollDeg + (s.dRoll || 0));
+  });
+
   const pairs = [];
-
   for (let i = 0; i < n; i++) {
-    const si = sphereShots[i];
-    const bi = sphereCamBasis((si.yawDeg * yawSign + si.dYaw) * deg2rad, (si.pitchDeg + si.dPitch) * deg2rad);
+    const si = sphereShots[i], bi = bases[i];
+    const fI = getSphereFocalPx(si.w);
+    const halfWi = si.w * 0.5, halfHi = si.h * 0.5;
     for (let j = i + 1; j < n; j++) {
-      const sj = sphereShots[j];
-      const bj = sphereCamBasis((sj.yawDeg * yawSign + sj.dYaw) * deg2rad, (sj.pitchDeg + sj.dPitch) * deg2rad);
-      if (bi.fx * bj.fx + bi.fy * bj.fy + bi.fz * bj.fz < 0.72) continue;
-
-      let rI = 0, gI = 0, bI = 0, rJ = 0, gJ = 0, bJ = 0, cnt = 0;
-      const mX = Math.max(6, Math.round(si.w * 0.07));
-      const mY = Math.max(6, Math.round(si.h * 0.08));
-      const sX = Math.max(8, Math.round(si.w / 18));
-      const sY = Math.max(8, Math.round(si.h / 14));
+      const sj = sphereShots[j], bj = bases[j];
+      if (bi.fx * bj.fx + bi.fy * bj.fy + bi.fz * bj.fz < 0.68) continue;
+      const fJ = getSphereFocalPx(sj.w);
+      const halfWj = sj.w * 0.5, halfHj = sj.h * 0.5;
+      const ratR = [], ratG = [], ratB = [];
+      const mX = Math.max(12, Math.round(si.w * 0.05));
+      const mY = Math.max(12, Math.round(si.h * 0.06));
+      const sX = Math.max(12, Math.round(si.w / 18));
+      const sY = Math.max(12, Math.round(si.h / 14));
       for (let vy = mY; vy < si.h - mY; vy += sY) {
         for (let vx = mX; vx < si.w - mX; vx += sX) {
-          const cx = (vx - si.w * 0.5) / fPx;
-          const cy = (si.h * 0.5 - vy) / fPx;
+          const xd = (vx - halfWi) / fI, yd = (halfHi - vy) / fI;
+          const sc0 = 1 + k1 * (xd * xd + yd * yd);
+          const cx = xd / sc0, cy = yd / sc0;
           const invL = 1 / Math.hypot(cx, cy, 1);
           const dx = (bi.fx + cx * bi.rx + cy * bi.ux) * invL;
           const dy = (bi.fy + cx * bi.ry + cy * bi.uy) * invL;
           const dz = (bi.fz + cx * bi.rz + cy * bi.uz) * invL;
           const cz = dx * bj.fx + dy * bj.fy + dz * bj.fz;
-          if (cz <= 0.35) continue;
-          const uj = Math.round(sj.w * 0.5 + fPx * ((dx * bj.rx + dy * bj.ry + dz * bj.rz) / cz));
-          const vj = Math.round(sj.h * 0.5 - fPx * ((dx * bj.ux + dy * bj.uy + dz * bj.uz) / cz));
+          if (cz <= 0.65) continue;
+          const cxj = (dx * bj.rx + dy * bj.ry + dz * bj.rz) / cz;
+          const cyj = (dx * bj.ux + dy * bj.uy + dz * bj.uz) / cz;
+          const r2j = cxj * cxj + cyj * cyj;
+          if (r2j >= 0.75) continue;
+          const dj = 1 + k1 * r2j;
+          const uj = Math.round(halfWj + fJ * cxj * dj);
+          const vj = Math.round(halfHj - fJ * cyj * dj);
           if (uj < mX || uj >= sj.w - mX || vj < mY || vj >= sj.h - mY) continue;
+
           const pi = (vy * si.w + vx) * 4;
           const pj = (vj * sj.w + uj) * 4;
-          // Skip saturated highlights or crushed shadows
-          const li = si.rgba[pi] + si.rgba[pi + 1] + si.rgba[pi + 2];
-          const lj = sj.rgba[pj] + sj.rgba[pj + 1] + sj.rgba[pj + 2];
-          if (li < 40 || li > 720 || lj < 40 || lj > 720) continue;
-          rI += si.rgba[pi]; gI += si.rgba[pi + 1]; bI += si.rgba[pi + 2];
-          rJ += sj.rgba[pj]; gJ += sj.rgba[pj + 1]; bJ += sj.rgba[pj + 2];
-          cnt++;
+          const r2iImg = Math.pow((vx - halfWi) / halfWi, 2) + Math.pow((vy - halfHi) / halfHi, 2);
+          const r2jImg = Math.pow((uj - halfWj) / halfWj, 2) + Math.pow((vj - halfHj) / halfHj, 2);
+          const vBi = SPHERE_VIG_BOOST * r2iImg;
+          const vBj = SPHERE_VIG_BOOST * r2jImg;
+
+          const ri = applySoftKneeGain(si.rgba[pi], vBi, 1);
+          const gi = applySoftKneeGain(si.rgba[pi + 1], vBi, 1);
+          const biC = applySoftKneeGain(si.rgba[pi + 2], vBi, 1);
+          const rj = applySoftKneeGain(sj.rgba[pj], vBj, 1);
+          const gj = applySoftKneeGain(sj.rgba[pj + 1], vBj, 1);
+          const bjC = applySoftKneeGain(sj.rgba[pj + 2], vBj, 1);
+
+          if (ri > 24 && ri < 228 && rj > 24 && rj < 228) ratR.push(rj / ri);
+          if (gi > 24 && gi < 228 && gj > 24 && gj < 228) ratG.push(gj / gi);
+          if (biC > 24 && biC < 228 && bjC > 24 && bjC < 228) ratB.push(bjC / biC);
         }
       }
-      if (cnt >= 10) {
+      if (ratG.length >= 16) {
+        const med = (arr) => {
+          if (!arr.length) return 1;
+          arr.sort((a, b) => a - b);
+          return arr[arr.length >> 1];
+        };
+        const clampLog = (r) => Math.max(-0.16, Math.min(0.16, Math.log(Math.max(0.85, Math.min(1.18, r)))));
+        // Note: log(g_i) - log(g_j) = log(c_j / c_i)
         pairs.push({
-          i, j, w: Math.min(1, cnt / 35),
-          lr: Math.log((rI + 1) / (rJ + 1)),
-          lg: Math.log((gI + 1) / (gJ + 1)),
-          lb: Math.log((bI + 1) / (bJ + 1)),
+          i, j, w: Math.min(2.0, ratG.length / 45),
+          lr: clampLog(med(ratR)),
+          lg: clampLog(med(ratG)),
+          lb: clampLog(med(ratB)),
         });
       }
     }
   }
 
   const logR = new Float64Array(n), logG = new Float64Array(n), logB = new Float64Array(n);
-  const prior = 0.25;
-  for (let it = 0; it < 25; it++) {
+  const prior = 1.5;
+  for (let it = 0; it < 30; it++) {
     for (let k = 0; k < n; k++) {
       let sR = 0, sG = 0, sB = 0, d = prior;
       for (const p of pairs) {
-        if (p.j === k) { sR += p.w * (logR[p.i] + p.lr); sG += p.w * (logG[p.i] + p.lg); sB += p.w * (logB[p.i] + p.lb); d += p.w; }
-        else if (p.i === k) { sR += p.w * (logR[p.j] - p.lr); sG += p.w * (logG[p.j] - p.lg); sB += p.w * (logB[p.j] - p.lb); d += p.w; }
+        if (p.i === k) { sR += p.w * (logR[p.j] + p.lr); sG += p.w * (logG[p.j] + p.lg); sB += p.w * (logB[p.j] + p.lb); d += p.w; }
+        else if (p.j === k) { sR += p.w * (logR[p.i] - p.lr); sG += p.w * (logG[p.i] - p.lg); sB += p.w * (logB[p.i] - p.lb); d += p.w; }
       }
-      logR[k] = Math.max(-0.32, Math.min(0.32, sR / d));
-      logG[k] = Math.max(-0.32, Math.min(0.32, sG / d));
-      logB[k] = Math.max(-0.32, Math.min(0.32, sB / d));
+      logR[k] = Math.max(-0.13, Math.min(0.13, sR / d));
+      logG[k] = Math.max(-0.13, Math.min(0.13, sG / d));
+      logB[k] = Math.max(-0.13, Math.min(0.13, sB / d));
     }
-    // Keep geometric mean gain = 1.0
     let mR = 0, mG = 0, mB = 0;
     for (let k = 0; k < n; k++) { mR += logR[k]; mG += logG[k]; mB += logB[k]; }
     mR /= n; mG /= n; mB /= n;
     for (let k = 0; k < n; k++) { logR[k] -= mR; logG[k] -= mG; logB[k] -= mB; }
   }
   for (let k = 0; k < n; k++) {
-    sphereShots[k].gR = Math.exp(logR[k]);
-    sphereShots[k].gG = Math.exp(logG[k]);
-    sphereShots[k].gB = Math.exp(logB[k]);
+    sphereShots[k].gR = Math.max(0.88, Math.min(1.14, Math.exp(logR[k])));
+    sphereShots[k].gG = Math.max(0.88, Math.min(1.14, Math.exp(logG[k])));
+    sphereShots[k].gB = Math.max(0.88, Math.min(1.14, Math.exp(logB[k])));
   }
 }
 
-// Fast spherical equirectangular stitcher with bounding-box acceleration & smooth feathering
-function stitchSphereToCanvas(eqW, eqH) {
+// Fast O(W*H) separable box blur with horizontal 360° wraparound & vertical edge clamping
+function boxBlur1Ch(src, W, H, rad) {
+  if (rad <= 0) return new Float32Array(src);
+  const k = 2 * rad + 1, invK = 1 / k;
+  const tmp = new Float32Array(W * H);
+  const dst = new Float32Array(W * H);
+  for (let y = 0; y < H; y++) {
+    const off = y * W;
+    let sum = 0;
+    for (let dx = -rad; dx <= rad; dx++) sum += src[off + ((dx % W) + W) % W];
+    for (let x = 0; x < W; x++) {
+      tmp[off + x] = sum * invK;
+      const xAdd = (x + rad + 1) % W;
+      const xSub = ((x - rad) % W + W) % W;
+      sum += src[off + xAdd] - src[off + xSub];
+    }
+  }
+  for (let x = 0; x < W; x++) {
+    let sum = 0;
+    for (let dy = -rad; dy <= rad; dy++) {
+      const cy = dy < 0 ? 0 : (dy >= H ? H - 1 : dy);
+      sum += tmp[cy * W + x];
+    }
+    for (let y = 0; y < H; y++) {
+      dst[y * W + x] = sum * invK;
+      const yAdd = y + rad + 1 < H ? y + rad + 1 : H - 1;
+      const ySub = y - rad > 0 ? y - rad : 0;
+      sum += tmp[yAdd * W + x] - tmp[ySub * W + x];
+    }
+  }
+  return dst;
+}
+
+function gaussBlur1Ch(src, W, H, rad) {
+  return boxBlur1Ch(boxBlur1Ch(src, W, H, rad), W, H, rad);
+}
+
+// Fast 3-channel (interleaved Float32Array W*H*3) horizontal-wraparound separable box blur
+function boxBlur3Ch(src, W, H, rad) {
+  if (rad <= 0) return new Float32Array(src);
+  const k = 2 * rad + 1, invK = 1 / k;
+  const tmp = new Float32Array(W * H * 3);
+  const dst = new Float32Array(W * H * 3);
+  for (let y = 0; y < H; y++) {
+    const row = y * W;
+    let sR = 0, sG = 0, sB = 0;
+    for (let dx = -rad; dx <= rad; dx++) {
+      const p = (row + ((dx % W) + W) % W) * 3;
+      sR += src[p]; sG += src[p + 1]; sB += src[p + 2];
+    }
+    for (let x = 0; x < W; x++) {
+      const o = (row + x) * 3;
+      tmp[o] = sR * invK; tmp[o + 1] = sG * invK; tmp[o + 2] = sB * invK;
+      const pAdd = (row + ((x + rad + 1) % W)) * 3;
+      const pSub = (row + (((x - rad) % W + W) % W)) * 3;
+      sR += src[pAdd] - src[pSub];
+      sG += src[pAdd + 1] - src[pSub + 1];
+      sB += src[pAdd + 2] - src[pSub + 2];
+    }
+  }
+  for (let x = 0; x < W; x++) {
+    let sR = 0, sG = 0, sB = 0;
+    for (let dy = -rad; dy <= rad; dy++) {
+      const cy = dy < 0 ? 0 : (dy >= H ? H - 1 : dy);
+      const p = (cy * W + x) * 3;
+      sR += tmp[p]; sG += tmp[p + 1]; sB += tmp[p + 2];
+    }
+    for (let y = 0; y < H; y++) {
+      const o = (y * W + x) * 3;
+      dst[o] = sR * invK; dst[o + 1] = sG * invK; dst[o + 2] = sB * invK;
+      const yAdd = y + rad + 1 < H ? y + rad + 1 : H - 1;
+      const ySub = y - rad > 0 ? y - rad : 0;
+      const pAdd = (yAdd * W + x) * 3;
+      const pSub = (ySub * W + x) * 3;
+      sR += tmp[pAdd] - tmp[pSub];
+      sG += tmp[pAdd + 1] - tmp[pSub + 1];
+      sB += tmp[pAdd + 2] - tmp[pSub + 2];
+    }
+  }
+  return dst;
+}
+
+function gaussBlur3Ch(src, W, H, rad) {
+  return boxBlur3Ch(boxBlur3Ch(src, W, H, rad), W, H, rad);
+}
+
+// Helper: sample bilinear RGB from a shot with optional vignette + exposure gain
+function sampleShotRgb(s, u, v, useExp) {
+  const W = s.w, rgba = s.rgba;
+  const ix = u | 0, iy = v | 0;
+  const fx = u - ix, fy = v - iy;
+  const o00 = (iy * W + ix) * 4;
+  const o10 = o00 + 4;
+  const o01 = o00 + W * 4;
+  const o11 = o01 + 4;
+  const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
+  let rr = rgba[o00] * w00 + rgba[o10] * w10 + rgba[o01] * w01 + rgba[o11] * w11;
+  let gg = rgba[o00 + 1] * w00 + rgba[o10 + 1] * w10 + rgba[o01 + 1] * w01 + rgba[o11 + 1] * w11;
+  let bb = rgba[o00 + 2] * w00 + rgba[o10 + 2] * w10 + rgba[o01 + 2] * w01 + rgba[o11 + 2] * w11;
+  if (useExp) {
+    const hw = W * 0.5, hh = s.h * 0.5;
+    const dx = (u - hw) / hw, dy = (v - hh) / hh;
+    const vB = SPHERE_VIG_BOOST * (dx * dx + dy * dy);
+    rr = applySoftKneeGain(rr, vB, s.gR || 1);
+    gg = applySoftKneeGain(gg, vB, s.gG || 1);
+    bb = applySoftKneeGain(bb, vB, s.gB || 1);
+  }
+  return [rr, gg, bb];
+}
+
+// Path 2: Solve smooth 256x128 inverse-depth map (1/r) using StackChan's ~2.8cm gimbal lever arm
+function solveSphereInvDepth(bases, useExp) {
+  const sW = 256, sH = 128, np = sW * sH;
+  const cosLon = new Float32Array(sW), sinLon = new Float32Array(sW);
+  for (let x = 0; x < sW; x++) {
+    const lon = ((x + 0.5) / sW - 0.5) * Math.PI * 2;
+    cosLon[x] = Math.cos(lon); sinLon[x] = Math.sin(lon);
+  }
+  const cosLat = new Float32Array(sH), sinLat = new Float32Array(sH);
+  for (let y = 0; y < sH; y++) {
+    const lat = (0.5 - (y + 0.5) / sH) * Math.PI;
+    cosLat[y] = Math.cos(lat); sinLat[y] = Math.sin(lat);
+  }
+
+  const bestErr = new Float32Array(np);
+  bestErr.fill(1e9);
+  const bestInvD = new Float32Array(np);
+  const planes = [0.0, 0.4, 0.9, 1.5, 2.2, 3.0];
+  const sR = new Float32Array(np), sG = new Float32Array(np), sB = new Float32Array(np);
+  const sqR = new Float32Array(np), sqG = new Float32Array(np), sqB = new Float32Array(np);
+  const sw = new Float32Array(np);
+  const cv = new Uint8Array(np);
+  const cost = new Float32Array(np);
+  const k1 = SPHERE_K1;
+
+  for (const invD of planes) {
+    sR.fill(0); sG.fill(0); sB.fill(0);
+    sqR.fill(0); sqG.fill(0); sqB.fill(0);
+    sw.fill(0); cv.fill(0);
+
+    for (let i = 0; i < sphereShots.length; i++) {
+      const s = sphereShots[i], b = bases[i];
+      const W = s.w, H = s.h, halfW = W * 0.5, halfH = H * 0.5;
+      const fPx = getSphereFocalPx(W);
+      const ox = invD * (SPHERE_LEVER_F * b.fx + SPHERE_LEVER_U * b.ux);
+      const oy = invD * (SPHERE_LEVER_F * b.fy + SPHERE_LEVER_U * b.uy);
+      const oz = invD * (SPHERE_LEVER_F * b.fz + SPHERE_LEVER_U * b.uz);
+
+      for (let y = 0; y < sH; y++) {
+        const cl = cosLat[y], sl = sinLat[y], rowOff = y * sW;
+        for (let x = 0; x < sW; x++) {
+          const vx = cl * sinLon[x] - ox;
+          const vy = sl - oy;
+          const vz = cl * cosLon[x] - oz;
+          const cz = vx * b.fx + vy * b.fy + vz * b.fz;
+          if (cz <= 0.65) continue;
+          const cx = (vx * b.rx + vy * b.ry + vz * b.rz) / cz;
+          const cy = (vx * b.ux + vy * b.uy + vz * b.uz) / cz;
+          const r2 = cx * cx + cy * cy;
+          if (r2 >= 0.75) continue;
+          const dist = 1 + k1 * r2;
+          const u = halfW + fPx * cx * dist;
+          if (u < 6 || u >= W - 7) continue;
+          const v = halfH - fPx * cy * dist;
+          if (v < 6 || v >= H - 7) continue;
+
+          const ex = 1 - Math.abs(u - halfW) / halfW;
+          const ey = 1 - Math.abs(v - halfH) / halfH;
+          const ed = ex * ey;
+          const w = ed * Math.sqrt(ed) + 1e-3;
+          const rgb = sampleShotRgb(s, u, v, useExp);
+          const idx = rowOff + x;
+          sR[idx] += rgb[0] * w; sG[idx] += rgb[1] * w; sB[idx] += rgb[2] * w;
+          sqR[idx] += rgb[0] * rgb[0] * w; sqG[idx] += rgb[1] * rgb[1] * w; sqB[idx] += rgb[2] * rgb[2] * w;
+          sw[idx] += w;
+          cv[idx]++;
+        }
+      }
+    }
+
+    for (let idx = 0; idx < np; idx++) {
+      if (cv[idx] >= 2) {
+        const inv = 1 / Math.max(sw[idx], 1e-5);
+        const mR = sR[idx] * inv, mG = sG[idx] * inv, mB = sB[idx] * inv;
+        const vR = Math.max(0, sqR[idx] * inv - mR * mR);
+        const vG = Math.max(0, sqG[idx] * inv - mG * mG);
+        const vB = Math.max(0, sqB[idx] * inv - mB * mB);
+        cost[idx] = Math.sqrt((vR + vG + vB) / 3) + 0.40 * invD;
+      } else {
+        cost[idx] = 50.0;
+      }
+    }
+    const costSm = gaussBlur1Ch(cost, sW, sH, 2);
+    for (let idx = 0; idx < np; idx++) {
+      if (cv[idx] >= 2 && costSm[idx] < bestErr[idx]) {
+        bestErr[idx] = costSm[idx];
+        bestInvD[idx] = invD;
+      }
+    }
+  }
+
+  const smoothD = gaussBlur1Ch(bestInvD, sW, sH, 3);
+  // Build 256x128 grayscale depth canvas for WebGL 3D parallax & Depth view
+  const dc = document.createElement('canvas');
+  dc.width = sW; dc.height = sH;
+  const dctx = dc.getContext('2d');
+  const dImg = dctx.createImageData(sW, sH);
+  for (let idx = 0; idx < np; idx++) {
+    const v = Math.max(0, Math.min(255, Math.round(smoothD[idx] / 3.0 * 255)));
+    const p = idx * 4;
+    dImg.data[p] = v; dImg.data[p + 1] = v; dImg.data[p + 2] = v; dImg.data[p + 3] = 255;
+  }
+  dctx.putImageData(dImg, 0, 0);
+  sphereDepthCanvas = dc;
+  sphereGlDepthDirty = true;
+  return smoothD;
+}
+
+// Iteration 2: Photometric Minimum-Error Seam-Cut on 256x128 (routes seams around frames & high-contrast edges!)
+function computePhotometricSeams(bases, useExp, invDepth256) {
+  const n = sphereShots.length;
+  const sW = 256, sH = 128, np = sW * sH;
+  const cosLon = new Float32Array(sW), sinLon = new Float32Array(sW);
+  for (let x = 0; x < sW; x++) {
+    const lon = ((x + 0.5) / sW - 0.5) * Math.PI * 2;
+    cosLon[x] = Math.cos(lon); sinLon[x] = Math.sin(lon);
+  }
+  const cosLat = new Float32Array(sH), sinLat = new Float32Array(sH);
+  for (let y = 0; y < sH; y++) {
+    const lat = (0.5 - (y + 0.5) / sH) * Math.PI;
+    cosLat[y] = Math.cos(lat); sinLat[y] = Math.sin(lat);
+  }
+
+  const sRgb = new Array(n);
+  const sVal = new Array(n);
+  const sRad = new Array(n);
+  const sGrad = new Array(n);
+  const labels = new Int16Array(np);
+  labels.fill(-1);
+  const bestRad = new Float32Array(np);
+  bestRad.fill(1e9);
+  const k1 = SPHERE_K1;
+
+  for (let i = 0; i < n; i++) {
+    const s = sphereShots[i], b = bases[i];
+    const W = s.w, H = s.h, halfW = W * 0.5, halfH = H * 0.5;
+    const fPx = getSphereFocalPx(W);
+    const rgbArr = new Uint8Array(np * 3);
+    const valArr = new Uint8Array(np);
+    const radArr = new Float32Array(np);
+    radArr.fill(1e6);
+    const grayArr = new Float32Array(np);
+
+    const lfFx = SPHERE_LEVER_F * b.fx + SPHERE_LEVER_U * b.ux;
+    const lfFy = SPHERE_LEVER_F * b.fy + SPHERE_LEVER_U * b.uy;
+    const lfFz = SPHERE_LEVER_F * b.fz + SPHERE_LEVER_U * b.uz;
+
+    for (let y = 0; y < sH; y++) {
+      const cl = cosLat[y], sl = sinLat[y], rowOff = y * sW;
+      for (let x = 0; x < sW; x++) {
+        const idx = rowOff + x;
+        const invD = invDepth256 ? invDepth256[idx] : 0;
+        const vx = cl * sinLon[x] - invD * lfFx;
+        const vy = sl - invD * lfFy;
+        const vz = cl * cosLon[x] - invD * lfFz;
+        const cz = vx * b.fx + vy * b.fy + vz * b.fz;
+        if (cz <= 0.65) continue;
+        const cx = (vx * b.rx + vy * b.ry + vz * b.rz) / cz;
+        const cy = (vx * b.ux + vy * b.uy + vz * b.uz) / cz;
+        const r2 = cx * cx + cy * cy;
+        if (r2 >= 0.75) continue;
+        const dist = 1 + k1 * r2;
+        const u = halfW + fPx * cx * dist;
+        if (u < 6 || u >= W - 7) continue;
+        const v = halfH - fPx * cy * dist;
+        if (v < 6 || v >= H - 7) continue;
+
+        const rgb = sampleShotRgb(s, u, v, useExp);
+        const p = idx * 3;
+        rgbArr[p] = rgb[0]; rgbArr[p + 1] = rgb[1]; rgbArr[p + 2] = rgb[2];
+        valArr[idx] = 1;
+        grayArr[idx] = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+
+        const nx = (u - halfW) / halfW, ny = (v - halfH) / halfH;
+        const ex = Math.max(0, 1 - Math.abs(nx)), ey = Math.max(0, 1 - Math.abs(ny));
+        const rCost = (nx * nx + ny * ny) + 0.15 / Math.max(ex * ey, 0.04);
+        radArr[idx] = rCost;
+        if (rCost < bestRad[idx]) {
+          bestRad[idx] = rCost;
+          labels[idx] = i;
+        }
+      }
+    }
+
+    const gradArr = new Float32Array(np);
+    for (let y = 0; y < sH; y++) {
+      const yUp = y > 0 ? y - 1 : 0;
+      const yDn = y < sH - 1 ? y + 1 : sH - 1;
+      const row = y * sW;
+      for (let x = 0; x < sW; x++) {
+        const idx = row + x;
+        if (!valArr[idx]) continue;
+        const xL = (x === 0) ? sW - 1 : x - 1;
+        const xR = (x === sW - 1) ? 0 : x + 1;
+        gradArr[idx] = Math.abs(grayArr[row + xR] - grayArr[row + xL]) +
+                       Math.abs(grayArr[yDn * sW + x] - grayArr[yUp * sW + x]);
+      }
+    }
+    sRgb[i] = rgbArr; sVal[i] = valArr; sRad[i] = radArr; sGrad[i] = gradArr;
+  }
+
+  // Checkerboard MRF relaxation (converges in ~3-5 iters in < 50ms!)
+  const alphaData = 18.0;
+  const cands = new Int16Array(5);
+  const nbIdx = new Int32Array(4);
+  for (let iter = 0; iter < 16; iter++) {
+    let changed = 0;
+    for (let parity = 0; parity < 2; parity++) {
+      for (let y = 0; y < sH; y++) {
+        const row = y * sW;
+        const yUp = y > 0 ? y - 1 : 0;
+        const yDn = y < sH - 1 ? y + 1 : sH - 1;
+        for (let x = (y & 1) ^ parity; x < sW; x += 2) {
+          const p = row + x;
+          const curL = labels[p];
+          if (curL < 0) continue;
+
+          const xL = (x === 0) ? sW - 1 : x - 1;
+          const xR = (x === sW - 1) ? 0 : x + 1;
+          nbIdx[0] = row + xR;
+          nbIdx[1] = row + xL;
+          nbIdx[2] = yDn * sW + x;
+          nbIdx[3] = yUp * sW + x;
+
+          // Collect unique valid candidate labels among self + 4 neighbors
+          cands[0] = curL;
+          let numC = 1;
+          for (let d = 0; d < 4; d++) {
+            const nl = labels[nbIdx[d]];
+            if (nl < 0 || !sVal[nl][p]) continue;
+            let dup = false;
+            for (let c = 0; c < numC; c++) if (cands[c] === nl) { dup = true; break; }
+            if (!dup) cands[numC++] = nl;
+          }
+          if (numC <= 1) continue; // Interior pixel (all neighbors same label) -> instant skip!
+
+          let bestE = 1e12, bestL = curL;
+          const p3 = p * 3;
+          for (let c = 0; c < numC; c++) {
+            const cl = cands[c];
+            let E = alphaData * sRad[cl][p];
+            const cRgb = sRgb[cl];
+            const cGrdP = sGrad[cl][p];
+            const crP = cRgb[p3], cgP = cRgb[p3 + 1], cbP = cRgb[p3 + 2];
+
+            for (let d = 0; d < 4; d++) {
+              const q = nbIdx[d];
+              const lq = labels[q];
+              if (lq < 0 || lq === cl) continue;
+              const lqRgb = sRgb[lq];
+              const q3 = q * 3;
+              const diffP = (Math.abs(crP - lqRgb[p3]) + Math.abs(cgP - lqRgb[p3 + 1]) + Math.abs(cbP - lqRgb[p3 + 2])) * (1 / 3);
+              const diffQ = (Math.abs(cRgb[q3] - lqRgb[q3]) + Math.abs(cRgb[q3 + 1] - lqRgb[q3 + 1]) + Math.abs(cRgb[q3 + 2] - lqRgb[q3 + 2])) * (1 / 3);
+              E += diffP + diffQ + 0.35 * (cGrdP + sGrad[lq][p]) + 6.0;
+            }
+            if (E < bestE) { bestE = E; bestL = cl; }
+          }
+          if (bestL !== curL) {
+            labels[p] = bestL;
+            changed++;
+          }
+        }
+      }
+    }
+    if (changed === 0) break;
+  }
+  return labels;
+}
+
+// Smoothstep Border-Tapered 2-Band Laplacian Stitcher along Photometric Min-Error Seams!
+function stitchSphereToCanvas(eqW, eqH, reuseAux = false) {
+  const n = sphereShots.length;
   const c = document.createElement('canvas');
   c.width = eqW; c.height = eqH;
   const ctx = c.getContext('2d');
   const outImg = ctx.createImageData(eqW, eqH);
   const out = outImg.data;
-  const accR = new Float32Array(eqW * eqH);
-  const accG = new Float32Array(eqW * eqH);
-  const accB = new Float32Array(eqW * eqH);
-  const accW = new Float32Array(eqW * eqH);
+  if (n === 0) { ctx.putImageData(outImg, 0, 0); return c; }
 
   const yawSign = $('chkSphereFlipYaw')?.checked ? -1 : 1;
   const useExp = !!$('chkSphereExpMatch')?.checked;
-  const deg2rad = Math.PI / 180;
+  const useParallax = !!$('chkSphereParallax')?.checked && n >= 2;
+  const k1 = SPHERE_K1;
+  const bases = sphereShots.map(s => {
+    const a = getShotBaseAngles(s, yawSign);
+    return sphereCamBasis3(a.yawDeg + (s.dYaw || 0), a.pitchDeg + (s.dPitch || 0), a.rollDeg + (s.dRoll || 0));
+  });
 
-  // Precompute sin/cos lookup tables for equirectangular columns & rows
+  // 1. Optional Path 2 Parallax Inverse-Depth Map (256x128)
+  let invD256 = null;
+  if (useParallax) {
+    invD256 = (reuseAux && sphereInvDepth256) ? sphereInvDepth256 : solveSphereInvDepth(bases, useExp);
+    sphereInvDepth256 = invD256;
+  } else if (!reuseAux) {
+    sphereInvDepth256 = null;
+    sphereDepthCanvas = null;
+  }
+
+  // 2. Photometric Minimum-Error Seam Labels (256x128)
+  let seam256 = null;
+  if (n >= 2) {
+    seam256 = (reuseAux && sphereSeamLabels256) ? sphereSeamLabels256 : computePhotometricSeams(bases, useExp, invD256);
+    sphereSeamLabels256 = seam256;
+  }
+
+  const sW = 256, sH = 128;
+  const np = eqW * eqH;
   const cosLon = new Float32Array(eqW), sinLon = new Float32Array(eqW);
   for (let x = 0; x < eqW; x++) {
     const lon = ((x + 0.5) / eqW - 0.5) * Math.PI * 2;
-    cosLon[x] = Math.cos(lon);
-    sinLon[x] = Math.sin(lon);
+    cosLon[x] = Math.cos(lon); sinLon[x] = Math.sin(lon);
   }
   const cosLat = new Float32Array(eqH), sinLat = new Float32Array(eqH);
   for (let y = 0; y < eqH; y++) {
     const lat = (0.5 - (y + 0.5) / eqH) * Math.PI;
-    cosLat[y] = Math.cos(lat);
-    sinLat[y] = Math.sin(lat);
+    cosLat[y] = Math.cos(lat); sinLat[y] = Math.sin(lat);
   }
 
-  for (const s of sphereShots) {
-    const W = s.w, H = s.h, rgba = s.rgba;
-    const fPx = getSphereFocalPx(W);
-    const yawRad = (s.yawDeg * yawSign + s.dYaw) * deg2rad;
-    const pitchRad = (s.pitchDeg + s.dPitch) * deg2rad;
-    const b = sphereCamBasis(yawRad, pitchRad);
-    const gR = useExp ? s.gR : 1.0;
-    const gG = useExp ? s.gG : 1.0;
-    const gB = useExp ? s.gB : 1.0;
+  // Bilinear lookup of 256x128 inverse depth at high-res (x, y)
+  const sampleInvD = (x, y) => {
+    if (!invD256) return 0;
+    const fx = (x + 0.5) / eqW * sW - 0.5;
+    const fy = (y + 0.5) / eqH * sH - 0.5;
+    const x0 = ((Math.floor(fx) % sW) + sW) % sW;
+    const x1 = (x0 + 1) % sW;
+    const y0 = Math.max(0, Math.min(sH - 1, Math.floor(fy)));
+    const y1 = Math.max(0, Math.min(sH - 1, y0 + 1));
+    const tx = fx - Math.floor(fx), ty = Math.max(0, Math.min(1, fy - y0));
+    const a = invD256[y0 * sW + x0] * (1 - tx) + invD256[y0 * sW + x1] * tx;
+    const b = invD256[y1 * sW + x0] * (1 - tx) + invD256[y1 * sW + x1] * tx;
+    return a * (1 - ty) + b * ty;
+  };
 
-    // Estimate equirectangular vertical bounds & horizontal span from 16 perimeter rays
+  // Pass 1: Project every shot within its exact tight row span [y0..y1] & accumulate feathered base
+  const accR = new Float32Array(np), accG = new Float32Array(np), accB = new Float32Array(np), accW = new Float32Array(np);
+  const shotSpans = [];
+
+  for (let i = 0; i < n; i++) {
+    const s = sphereShots[i], b = bases[i];
+    const W = s.w, H = s.h, halfW = W * 0.5, halfH = H * 0.5;
+    const invHalfW = 1 / halfW, invHalfH = 1 / halfH;
+    const fPx = getSphereFocalPx(W);
+    const lfFx = SPHERE_LEVER_F * b.fx + SPHERE_LEVER_U * b.ux;
+    const lfFy = SPHERE_LEVER_F * b.fy + SPHERE_LEVER_U * b.uy;
+    const lfFz = SPHERE_LEVER_F * b.fz + SPHERE_LEVER_U * b.uz;
+
+    // Bounding latitude estimate from 16 perimeter rays
+    const aShot = getShotBaseAngles(s, yawSign);
+    const pitchRad = (aShot.pitchDeg + (s.dPitch || 0)) * (Math.PI / 180);
     let minLat = Math.PI * 0.5, maxLat = -Math.PI * 0.5;
-    let coversPole = (pitchRad > 1.05); // > 60 deg: scan full longitude band near zenith
-    let minLonOff = Math.PI, maxLonOff = -Math.PI;
+    const coversPole = (pitchRad > 0.98);
     for (let k = 0; k < 16; k++) {
-      const t = (k % 4) / 3;
-      const side = Math.floor(k / 4);
+      const t = (k % 4) / 3, side = k >> 2;
       const px = (side === 0) ? t * W : (side === 1 ? W : (side === 2 ? (1 - t) * W : 0));
       const py = (side === 0) ? 0 : (side === 1 ? t * H : (side === 2 ? H : (1 - t) * H));
-      const cx = (px - W * 0.5) / fPx;
-      const cy = (H * 0.5 - py) / fPx;
+      const cx = (px - halfW) / fPx, cy = (halfH - py) / fPx;
       const invL = 1 / Math.hypot(cx, cy, 1);
-      const dx = (b.fx + cx * b.rx + cy * b.ux) * invL;
       const dy = (b.fy + cx * b.ry + cy * b.uy) * invL;
-      const dz = (b.fz + cx * b.rz + cy * b.uz) * invL;
       const lat = Math.asin(Math.max(-1, Math.min(1, dy)));
       if (lat < minLat) minLat = lat;
       if (lat > maxLat) maxLat = lat;
-      let dLon = Math.atan2(dx, dz) - yawRad;
-      while (dLon > Math.PI) dLon -= Math.PI * 2;
-      while (dLon < -Math.PI) dLon += Math.PI * 2;
-      if (dLon < minLonOff) minLonOff = dLon;
-      if (dLon > maxLonOff) maxLonOff = dLon;
     }
     if (coversPole) maxLat = Math.PI * 0.5;
-    const y0 = Math.max(0, Math.floor((0.5 - (maxLat + 0.04) / Math.PI) * eqH));
-    const y1 = Math.min(eqH - 1, Math.ceil((0.5 - (minLat - 0.04) / Math.PI) * eqH));
+    const y0 = Math.max(0, Math.floor((0.5 - (maxLat + 0.08) / Math.PI) * eqH));
+    const y1 = Math.min(eqH - 1, Math.ceil((0.5 - (minLat - 0.08) / Math.PI) * eqH));
+    const spanH = y1 - y0 + 1;
+    const spanPx = spanH * eqW;
 
-    // Build X index spans (handles wraparound across +-180 deg seamlessly)
-    let xStart = 0, xCount = eqW;
-    if (!coversPole && (maxLonOff - minLonOff) < Math.PI * 1.6) {
-      const lon0 = yawRad + minLonOff - 0.05;
-      const lon1 = yawRad + maxLonOff + 0.05;
-      xStart = Math.floor(((lon0 / (Math.PI * 2)) + 0.5) * eqW);
-      const xEnd = Math.ceil(((lon1 / (Math.PI * 2)) + 0.5) * eqW);
-      xCount = Math.min(eqW, Math.max(1, xEnd - xStart + 1));
-    }
-
-    const halfW = W * 0.5, halfH = H * 0.5;
-    const invHalfW = 1 / halfW, invHalfH = 1 / halfH;
+    const rgbBuf = new Float32Array(spanPx * 3);
+    const valBuf = new Uint8Array(spanPx);
+    const edBuf = new Float32Array(spanPx);
+    const rampBuf = new Float32Array(spanPx);
+    let anyHit = false;
 
     for (let y = y0; y <= y1; y++) {
       const cl = cosLat[y], sl = sinLat[y];
+      const gRow = y * eqW, lRow = (y - y0) * eqW;
+      for (let x = 0; x < eqW; x++) {
+        const invD = invD256 ? sampleInvD(x, y) : 0;
+        const vx = cl * sinLon[x] - invD * lfFx;
+        const vy = sl - invD * lfFy;
+        const vz = cl * cosLon[x] - invD * lfFz;
+        const cz = vx * b.fx + vy * b.fy + vz * b.fz;
+        if (cz <= 0.65) continue;
+        const cx = (vx * b.rx + vy * b.ry + vz * b.rz) / cz;
+        const cy = (vx * b.ux + vy * b.uy + vz * b.uz) / cz;
+        const r2 = cx * cx + cy * cy;
+        if (r2 >= 0.75) continue;
+        const dist = 1 + k1 * r2;
+        const u = halfW + fPx * cx * dist;
+        if (u < 2 || u >= W - 3) continue;
+        const v = halfH - fPx * cy * dist;
+        if (v < 2 || v >= H - 3) continue;
+
+        const ex = Math.max(0, Math.min(1, 1 - Math.abs((u - halfW) * invHalfW)));
+        const ey = Math.max(0, Math.min(1, 1 - Math.abs((v - halfH) * invHalfH)));
+        const edMin = ex < ey ? ex : ey;
+        const rt = Math.min(1, edMin / 0.16);
+        const ramp = rt * rt * (3 - 2 * rt); // smoothstep border taper!
+        const ed = ex * ey;
+        const w = ramp * ed * Math.sqrt(ed) + 1e-5;
+        const rgb = sampleShotRgb(s, u, v, useExp);
+
+        const lIdx = lRow + x;
+        const p3 = lIdx * 3;
+        rgbBuf[p3] = rgb[0]; rgbBuf[p3 + 1] = rgb[1]; rgbBuf[p3 + 2] = rgb[2];
+        valBuf[lIdx] = 1;
+        edBuf[lIdx] = ed;
+        rampBuf[lIdx] = ramp;
+        anyHit = true;
+
+        const gIdx = gRow + x;
+        accR[gIdx] += rgb[0] * w;
+        accG[gIdx] += rgb[1] * w;
+        accB[gIdx] += rgb[2] * w;
+        accW[gIdx] += w;
+      }
+    }
+    if (anyHit) {
+      shotSpans.push({ i, y0, spanH, rgbBuf, valBuf, edBuf, rampBuf });
+    }
+  }
+
+  // Build feathered fallback buffer
+  const feath = new Float32Array(np * 3);
+  for (let idx = 0; idx < np; idx++) {
+    const w = accW[idx], p3 = idx * 3;
+    if (w > 0) {
+      const inv = 1 / w;
+      feath[p3] = accR[idx] * inv;
+      feath[p3 + 1] = accG[idx] * inv;
+      feath[p3 + 2] = accB[idx] * inv;
+    } else {
+      feath[p3] = 14; feath[p3 + 1] = 19; feath[p3 + 2] = 34;
+    }
+  }
+
+  // Pass 2: Smoothstep Border-Tapered 2-Band Laplacian along Photometric Seam!
+  if (n >= 2 && seam256) {
+    const lowR = new Float32Array(np), lowG = new Float32Array(np), lowB = new Float32Array(np), lowW = new Float32Array(np);
+    const hiR = new Float32Array(np), hiG = new Float32Array(np), hiB = new Float32Array(np), hiW = new Float32Array(np);
+    const radLow = Math.max(10, Math.round(eqW / 48));     // ~21px @ 1024, ~42px @ 2048
+    const radMaskLow = Math.max(9, Math.round(eqW / 52));  // ~20px @ 1024
+    const radHi = Math.max(2, Math.round(eqW / 320));      // ~3px @ 1024
+
+    for (const sp of shotSpans) {
+      const { i, y0, spanH, rgbBuf, valBuf, edBuf, rampBuf } = sp;
+      const spanPx = spanH * eqW;
+      const filled = new Float32Array(spanPx * 3);
+      const winM = new Float32Array(spanPx);
+
+      for (let ly = 0; ly < spanH; ly++) {
+        const gy = y0 + ly;
+        const sy = Math.min(sH - 1, Math.floor((gy + 0.5) / eqH * sH));
+        const sRow = sy * sW;
+        const lRow = ly * eqW;
+        const gRow = gy * eqW;
+        for (let x = 0; x < eqW; x++) {
+          const lIdx = lRow + x;
+          const p3 = lIdx * 3;
+          if (valBuf[lIdx]) {
+            filled[p3] = rgbBuf[p3]; filled[p3 + 1] = rgbBuf[p3 + 1]; filled[p3 + 2] = rgbBuf[p3 + 2];
+            const sx = Math.min(sW - 1, Math.floor((x + 0.5) / eqW * sW));
+            if (seam256[sRow + sx] === i) winM[lIdx] = 1.0;
+          } else {
+            const g3 = (gRow + x) * 3;
+            filled[p3] = feath[g3]; filled[p3 + 1] = feath[g3 + 1]; filled[p3 + 2] = feath[g3 + 2];
+          }
+        }
+      }
+
+      const lowBuf = gaussBlur3Ch(filled, eqW, spanH, radLow);
+      const maskLow = gaussBlur1Ch(winM, eqW, spanH, radMaskLow);
+      const maskHi = gaussBlur1Ch(winM, eqW, spanH, radHi);
+
+      for (let ly = 0; ly < spanH; ly++) {
+        const gRow = (y0 + ly) * eqW, lRow = ly * eqW;
+        for (let x = 0; x < eqW; x++) {
+          const lIdx = lRow + x;
+          if (!valBuf[lIdx]) continue;
+          const ed = edBuf[lIdx], ramp = rampBuf[lIdx];
+          const wl = (maskLow[lIdx] + 0.04 * ed * Math.sqrt(ed)) * ramp + 1e-5;
+          const wh = (maskHi[lIdx] + 1e-4 * ed) * Math.min(1, ramp * 3) + 1e-5;
+          const p3 = lIdx * 3;
+          const lr = lowBuf[p3], lg = lowBuf[p3 + 1], lb = lowBuf[p3 + 2];
+          const hr = filled[p3] - lr, hg = filled[p3 + 1] - lg, hb = filled[p3 + 2] - lb;
+          const gIdx = gRow + x;
+          lowR[gIdx] += lr * wl; lowG[gIdx] += lg * wl; lowB[gIdx] += lb * wl; lowW[gIdx] += wl;
+          hiR[gIdx] += hr * wh; hiG[gIdx] += hg * wh; hiB[gIdx] += hb * wh; hiW[gIdx] += wh;
+        }
+      }
+    }
+
+    for (let y = 0; y < eqH; y++) {
+      const t = y / eqH;
+      const bgR = Math.round(8 + 12 * (1 - Math.abs(t - 0.5) * 2));
+      const bgG = Math.round(13 + 18 * (1 - Math.abs(t - 0.5) * 2));
+      const bgB = Math.round(24 + 28 * (1 - Math.abs(t - 0.5) * 2));
       const rowOff = y * eqW;
-      for (let xi = 0; xi < xCount; xi++) {
-        const x = ((xStart + xi) % eqW + eqW) % eqW;
-        const dx = cl * sinLon[x];
-        const dy = sl;
-        const dz = cl * cosLon[x];
-
-        const cz = dx * b.fx + dy * b.fy + dz * b.fz;
-        if (cz <= 0.28) continue;
-        const invCz = fPx / cz;
-        const u = halfW + (dx * b.rx + dy * b.ry + dz * b.rz) * invCz;
-        if (u < 1 || u >= W - 2) continue;
-        const v = halfH - (dx * b.ux + dy * b.uy + dz * b.uz) * invCz;
-        if (v < 1 || v >= H - 2) continue;
-
-        // Smooth edge-distance feathering (zero at borders, smooth bell peak at center)
-        const ex = 1 - Math.abs((u - halfW) * invHalfW);
-        const ey = 1 - Math.abs((v - halfH) * invHalfH);
-        const e = ex * ey;
-        const w = e * e * Math.sqrt(e) + 1e-4;
-
-        // Bilinear RGB sample
-        const ix = u | 0, iy = v | 0;
-        const fx = u - ix, fy = v - iy;
-        const o00 = (iy * W + ix) * 4;
-        const o10 = o00 + 4;
-        const o01 = o00 + W * 4;
-        const o11 = o01 + 4;
-        const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
-        const rr = (rgba[o00] * w00 + rgba[o10] * w10 + rgba[o01] * w01 + rgba[o11] * w11) * gR;
-        const gg = (rgba[o00 + 1] * w00 + rgba[o10 + 1] * w10 + rgba[o01 + 1] * w01 + rgba[o11 + 1] * w11) * gG;
-        const bb = (rgba[o00 + 2] * w00 + rgba[o10 + 2] * w10 + rgba[o01 + 2] * w01 + rgba[o11 + 2] * w11) * gB;
-
-        const idx = rowOff + x;
-        accR[idx] += rr * w;
-        accG[idx] += gg * w;
-        accB[idx] += bb * w;
-        accW[idx] += w;
+      for (let x = 0; x < eqW; x++) {
+        const idx = rowOff + x, p = idx * 4;
+        if (accW[idx] > 0 && lowW[idx] > 0 && hiW[idx] > 0) {
+          const iL = 1 / lowW[idx], iH = 1 / hiW[idx];
+          out[p]     = Math.max(0, Math.min(255, Math.round(lowR[idx] * iL + hiR[idx] * iH)));
+          out[p + 1] = Math.max(0, Math.min(255, Math.round(lowG[idx] * iL + hiG[idx] * iH)));
+          out[p + 2] = Math.max(0, Math.min(255, Math.round(lowB[idx] * iL + hiB[idx] * iH)));
+          out[p + 3] = 255;
+        } else {
+          const grid = ((x % 40 === 0) || (y % 40 === 0)) ? 14 : 0;
+          out[p] = bgR + grid; out[p + 1] = bgG + grid; out[p + 2] = bgB + grid; out[p + 3] = 255;
+        }
+      }
+    }
+  } else {
+    // Single-shot fallback
+    for (let y = 0; y < eqH; y++) {
+      const t = y / eqH;
+      const bgR = Math.round(8 + 12 * (1 - Math.abs(t - 0.5) * 2));
+      const bgG = Math.round(13 + 18 * (1 - Math.abs(t - 0.5) * 2));
+      const bgB = Math.round(24 + 28 * (1 - Math.abs(t - 0.5) * 2));
+      const rowOff = y * eqW;
+      for (let x = 0; x < eqW; x++) {
+        const idx = rowOff + x, p = idx * 4, p3 = idx * 3;
+        if (accW[idx] > 0) {
+          out[p] = Math.max(0, Math.min(255, Math.round(feath[p3])));
+          out[p + 1] = Math.max(0, Math.min(255, Math.round(feath[p3 + 1])));
+          out[p + 2] = Math.max(0, Math.min(255, Math.round(feath[p3 + 2])));
+          out[p + 3] = 255;
+        } else {
+          const grid = ((x % 40 === 0) || (y % 40 === 0)) ? 14 : 0;
+          out[p] = bgR + grid; out[p + 1] = bgG + grid; out[p + 2] = bgB + grid; out[p + 3] = 255;
+        }
       }
     }
   }
 
-  // Finalize pixels (subtle midnight sky gradient + horizon line for uncaptured areas)
-  for (let y = 0; y < eqH; y++) {
-    const t = y / eqH;
-    const bgR = Math.round(8 + 12 * (1 - Math.abs(t - 0.5) * 2));
-    const bgG = Math.round(13 + 18 * (1 - Math.abs(t - 0.5) * 2));
-    const bgB = Math.round(24 + 28 * (1 - Math.abs(t - 0.5) * 2));
-    const rowOff = y * eqW;
-    for (let x = 0; x < eqW; x++) {
-      const idx = rowOff + x;
-      const p = idx * 4;
-      const w = accW[idx];
-      if (w > 0) {
-        const inv = 1 / w;
-        out[p]     = Math.max(0, Math.min(255, Math.round(accR[idx] * inv)));
-        out[p + 1] = Math.max(0, Math.min(255, Math.round(accG[idx] * inv)));
-        out[p + 2] = Math.max(0, Math.min(255, Math.round(accB[idx] * inv)));
-        out[p + 3] = 255;
-      } else {
-        const grid = ((x % 40 === 0) || (y % 40 === 0)) ? 14 : 0;
-        out[p] = bgR + grid; out[p + 1] = bgG + grid; out[p + 2] = bgB + grid; out[p + 3] = 255;
-      }
-    }
-  }
   ctx.putImageData(outImg, 0, 0);
   return c;
 }
@@ -5031,30 +5710,30 @@ function stitchSphereToCanvas(eqW, eqH) {
 function stitchSpherePreview(recalcExp = false) {
   if (sphereShots.length === 0) return;
   if (recalcExp && $('chkSphereExpMatch')?.checked) equalizeSphereExposure();
-  // Power-of-two 1024x512 equirectangular texture guarantees 100% WebGL 1.0 compatibility on all mobile & desktop GPUs!
-  sphereEqCanvas = stitchSphereToCanvas(1024, 512);
+  // Power-of-two 1024x512 equirectangular texture guarantees 100% WebGL 1.0 compatibility on all GPUs
+  sphereEqCanvas = stitchSphereToCanvas(1024, 512, false);
   sphereGlTexDirty = true;
   if (!sphereRunning && sphereViewMode !== 'photo') {
-    renderSphereViewer();
+    updateSphereButtons();
+    updateSphereStageDisplay();
   }
 }
 
-function restitchSpherePreview() {
+async function restitchSpherePreview() {
   if (sphereShots.length === 0) return;
+  const use3d = !!$('chkSphereParallax')?.checked;
+  setSphereStatus(use3d ? 'Solving 3D parallax depth & photometric seams...' : 'Re-stitching photometric seams...', 65);
+  await new Promise(r => setTimeout(r, 15));
   stitchSpherePreview(true);
+  setSphereStatus(`Restitched ${sphereShots.length} shots${use3d ? ' (3D Parallax ON)' : ''}`, 100);
 }
 
 async function realignAndStitchSphere() {
   if (sphereShots.length < 2 || sphereRunning) return;
-  setSphereStatus('Running NCC seam alignment & exposure match...', 50);
-  await new Promise(r => setTimeout(r, 20));
-  const info = alignSphereShots();
-  if ($('chkSphereExpMatch')?.checked) equalizeSphereExposure();
-  stitchSpherePreview(false);
-  setSphereStatus(`Aligned! ${info}`, 100);
+  await runFullSpherePipeline();
 }
 
-// Hardware-accelerated WebGL 360° equirectangular -> rectilinear sphere viewer (with Canvas 2D fallback)
+// Hardware-accelerated WebGL 360° viewer with optional Path 2 3D Parallax Depth Head-Bob!
 function initSphereWebGl() {
   if (sphereGl) return true;
   const gl = sphereCanvas.getContext('webgl', { antialias: true, preserveDrawingBuffer: false });
@@ -5064,10 +5743,23 @@ function initSphereWebGl() {
     precision highp float;
     varying vec2 vUv;
     uniform sampler2D uTex;
-    uniform float uYaw, uPitch, uFovY, uAspect, uFlat;
+    uniform sampler2D uDepthTex;
+    uniform float uYaw, uPitch, uFovY, uAspect;
+    uniform float uMode; // 0=360, 1=flat, 2=depth
+    uniform vec3 uParallax;
     const float PI = 3.14159265359;
+    vec2 dirToEq(vec3 d) {
+      float lon = atan(d.x, d.z);
+      float lat = asin(clamp(d.y, -1.0, 1.0));
+      return vec2(fract(lon / (2.0 * PI) + 0.5), clamp(0.5 - lat / PI, 0.001, 0.999));
+    }
     void main() {
-      if (uFlat > 0.5) {
+      if (uMode > 1.5) {
+        float d = texture2D(uDepthTex, vec2(vUv.x, 1.0 - vUv.y)).r;
+        gl_FragColor = vec4(vec3(0.08 + 0.92 * d, 0.14 + 0.75 * d, 0.28 + 0.72 * d), 1.0);
+        return;
+      }
+      if (uMode > 0.5) {
         gl_FragColor = texture2D(uTex, vec2(vUv.x, 1.0 - vUv.y));
         return;
       }
@@ -5079,9 +5771,12 @@ function initSphereWebGl() {
       vec3 r = vec3(cy, 0.0, -sy);
       vec3 u = vec3(-sp * sy, cp, -sp * cy);
       vec3 d = normalize(dirCam.z * f + dirCam.x * r + dirCam.y * u);
-      float lon = atan(d.x, d.z);
-      float lat = asin(clamp(d.y, -1.0, 1.0));
-      vec2 eqUv = vec2(fract(lon / (2.0 * PI) + 0.5), clamp(0.5 - lat / PI, 0.001, 0.999));
+      vec2 eqUv = dirToEq(d);
+      if (dot(uParallax, uParallax) > 1e-7) {
+        float invD = texture2D(uDepthTex, eqUv).r * 3.0;
+        vec3 dShift = normalize(d - invD * uParallax);
+        eqUv = dirToEq(dShift);
+      }
       gl_FragColor = texture2D(uTex, eqUv);
     }`;
   const compile = (type, src) => {
@@ -5105,17 +5800,22 @@ function initSphereWebGl() {
   gl.enableVertexAttribArray(loc);
   gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
 
-  const tex = gl.createTexture();
-  gl.bindTexture(gl.TEXTURE_2D, tex);
-  // CLAMP_TO_EDGE + fract() in shader works universally in WebGL 1.0 even on strict mobile GPUs!
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  const mkTex = () => {
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    return t;
+  };
 
   sphereGl = gl;
   sphereGlProg = prog;
-  sphereGlTex = tex;
+  sphereGlTex = mkTex();
+  sphereGlDepthTex = mkTex();
+  gl.bindTexture(gl.TEXTURE_2D, sphereGlDepthTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
   return true;
 }
 
@@ -5134,16 +5834,43 @@ function renderSphereViewer() {
     const gl = sphereGl;
     gl.viewport(0, 0, cw, ch);
     gl.useProgram(sphereGlProg);
+
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, sphereGlTex);
     if (sphereGlTexDirty) {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sphereEqCanvas);
       sphereGlTexDirty = false;
     }
+    gl.uniform1i(gl.getUniformLocation(sphereGlProg, 'uTex'), 0);
+
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, sphereGlDepthTex);
+    if (sphereGlDepthDirty && sphereDepthCanvas) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sphereDepthCanvas);
+      sphereGlDepthDirty = false;
+    }
+    gl.uniform1i(gl.getUniformLocation(sphereGlProg, 'uDepthTex'), 1);
+
     gl.uniform1f(gl.getUniformLocation(sphereGlProg, 'uYaw'), sphereViewYaw);
     gl.uniform1f(gl.getUniformLocation(sphereGlProg, 'uPitch'), sphereViewPitch);
     gl.uniform1f(gl.getUniformLocation(sphereGlProg, 'uFovY'), sphereViewFovDeg * Math.PI / 180);
     gl.uniform1f(gl.getUniformLocation(sphereGlProg, 'uAspect'), cw / ch);
-    gl.uniform1f(gl.getUniformLocation(sphereGlProg, 'uFlat'), sphereViewMode === 'flat' ? 1.0 : 0.0);
+    const modeNum = (sphereViewMode === 'depth' && sphereDepthCanvas) ? 2.0 : (sphereViewMode === 'flat' ? 1.0 : 0.0);
+    gl.uniform1f(gl.getUniformLocation(sphereGlProg, 'uMode'), modeNum);
+
+    // Subtle 3D parallax eye shift (~4cm) along camera right/up when Path 2 Depth is active!
+    const use3d = !!$('chkSphereParallax')?.checked && !!sphereDepthCanvas && sphereViewMode === '360';
+    if (use3d && (Math.abs(sphereParallaxVelX) > 1e-4 || Math.abs(sphereParallaxVelY) > 1e-4)) {
+      const cy = Math.cos(sphereViewYaw), sy = Math.sin(sphereViewYaw);
+      const cp = Math.cos(sphereViewPitch), sp = Math.sin(sphereViewPitch);
+      const amp = 0.036;
+      const px = amp * (sphereParallaxVelX * cy - sphereParallaxVelY * sp * sy);
+      const py = amp * (sphereParallaxVelY * cp);
+      const pz = amp * (-sphereParallaxVelX * sy - sphereParallaxVelY * sp * cy);
+      gl.uniform3f(gl.getUniformLocation(sphereGlProg, 'uParallax'), px, py, pz);
+    } else {
+      gl.uniform3f(gl.getUniformLocation(sphereGlProg, 'uParallax'), 0, 0, 0);
+    }
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   } else {
     const ctx = sphereCanvas.getContext('2d');
@@ -5153,6 +5880,22 @@ function renderSphereViewer() {
       ctx.drawImage(sphereEqCanvas, 0, 0, cw, ch);
     }
   }
+}
+
+function scheduleSphereParallaxRelax() {
+  if (sphereParallaxAnim) return;
+  const tick = () => {
+    sphereParallaxAnim = 0;
+    sphereParallaxVelX *= 0.88;
+    sphereParallaxVelY *= 0.88;
+    if (Math.abs(sphereParallaxVelX) < 0.002) sphereParallaxVelX = 0;
+    if (Math.abs(sphereParallaxVelY) < 0.002) sphereParallaxVelY = 0;
+    renderSphereViewer();
+    if (sphereParallaxVelX !== 0 || sphereParallaxVelY !== 0) {
+      sphereParallaxAnim = requestAnimationFrame(tick);
+    }
+  };
+  sphereParallaxAnim = requestAnimationFrame(tick);
 }
 
 // Interactive 360° drag & 2-finger pinch / wheel zoom on #sphereCanvas
@@ -5188,6 +5931,11 @@ if (sphereCanvas) {
     const sens = (sphereViewFovDeg / 72) * 0.0052;
     sphereViewYaw -= dx * sens;
     sphereViewPitch = Math.max(-1.45, Math.min(1.52, sphereViewPitch + dy * sens));
+    if ($('chkSphereParallax')?.checked && sphereDepthCanvas) {
+      sphereParallaxVelX = Math.max(-1, Math.min(1, sphereParallaxVelX + dx * 0.015));
+      sphereParallaxVelY = Math.max(-1, Math.min(1, sphereParallaxVelY - dy * 0.015));
+      scheduleSphereParallaxRelax();
+    }
     renderSphereViewer();
   });
   const endSpherePtr = (e) => {
@@ -5236,10 +5984,10 @@ function injectPhotoSphereXmp(jpgU8, width, height) {
 
 async function downloadPhotosphereJpg() {
   if (sphereShots.length === 0) return;
-  setSphereStatus('Rendering full 2048×1024 360° Photo Sphere...', 80);
-  await new Promise(r => setTimeout(r, 20));
-  const hiCanvas = stitchSphereToCanvas(2048, 1024);
-  const blob = await new Promise(res => hiCanvas.toBlob(res, 'image/jpeg', 0.92));
+  setSphereStatus('Rendering full 2048×1024 Photometric 2-Band 360° JPG...', 80);
+  await new Promise(r => setTimeout(r, 25));
+  const hiCanvas = stitchSphereToCanvas(2048, 1024, true);
+  const blob = await new Promise(res => hiCanvas.toBlob(res, 'image/jpeg', 0.93));
   const rawU8 = new Uint8Array(await blob.arrayBuffer());
   const xmpU8 = injectPhotoSphereXmp(rawU8, 2048, 1024);
   const dlBlob = new Blob([xmpU8], { type: 'image/jpeg' });
@@ -5267,12 +6015,12 @@ function buildStoreZip(entries) {
 
     const lfh = new Uint8Array(30 + nameBytes.length);
     const ldv = new DataView(lfh.buffer);
-    ldv.setUint32(0, 0x04034b50, true); // Local file header signature
-    ldv.setUint16(4, 20, true);         // Version needed (2.0)
-    ldv.setUint16(6, 0, true);          // Flags
-    ldv.setUint16(8, 0, true);          // Compression = 0 (STORE)
-    ldv.setUint16(10, 0, true);         // Mod time
-    ldv.setUint16(12, 0, true);         // Mod date
+    ldv.setUint32(0, 0x04034b50, true);
+    ldv.setUint16(4, 20, true);
+    ldv.setUint16(6, 0, true);
+    ldv.setUint16(8, 0, true);
+    ldv.setUint16(10, 0, true);
+    ldv.setUint16(12, 0, true);
     ldv.setUint32(14, crc, true);
     ldv.setUint32(18, size, true);
     ldv.setUint32(22, size, true);
@@ -5283,11 +6031,11 @@ function buildStoreZip(entries) {
 
     const cdh = new Uint8Array(46 + nameBytes.length);
     const cdv = new DataView(cdh.buffer);
-    cdv.setUint32(0, 0x02014b50, true); // Central directory header signature
-    cdv.setUint16(4, 20, true);         // Version made by
-    cdv.setUint16(6, 20, true);         // Version needed
+    cdv.setUint32(0, 0x02014b50, true);
+    cdv.setUint16(4, 20, true);
+    cdv.setUint16(6, 20, true);
     cdv.setUint16(8, 0, true);
-    cdv.setUint16(10, 0, true);         // Compression = STORE
+    cdv.setUint16(10, 0, true);
     cdv.setUint16(12, 0, true);
     cdv.setUint16(14, 0, true);
     cdv.setUint32(16, crc, true);
@@ -5328,15 +6076,128 @@ function buildStoreZip(entries) {
   return out;
 }
 
+// Pure-JS PKZIP reader (supports STORE method 0 & DEFLATE method 8 via native DecompressionStream)
+async function parseZipFileMap(u8) {
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  // Locate End of Central Directory (EOCD) signature 0x06054b50
+  let eocdOff = -1;
+  const minSearch = Math.max(0, u8.length - 65558);
+  for (let i = u8.length - 22; i >= minSearch; i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) { eocdOff = i; break; }
+  }
+  if (eocdOff < 0) throw new Error('Invalid ZIP (missing EOCD)');
+
+  const cdCount = dv.getUint16(eocdOff + 10, true);
+  let pos = dv.getUint32(eocdOff + 16, true);
+  const dec = new TextDecoder();
+  const files = new Map();
+
+  for (let idx = 0; idx < cdCount; idx++) {
+    if (dv.getUint32(pos, true) !== 0x02014b50) break;
+    const method = dv.getUint16(pos + 10, true);
+    const compSize = dv.getUint32(pos + 20, true);
+    const nameLen = dv.getUint16(pos + 28, true);
+    const extraLen = dv.getUint16(pos + 30, true);
+    const commentLen = dv.getUint16(pos + 32, true);
+    const lfhOff = dv.getUint32(pos + 42, true);
+    const name = dec.decode(u8.subarray(pos + 46, pos + 46 + nameLen));
+    pos += 46 + nameLen + extraLen + commentLen;
+
+    if (dv.getUint32(lfhOff, true) !== 0x04034b50) continue;
+    const lNameLen = dv.getUint16(lfhOff + 26, true);
+    const lExtraLen = dv.getUint16(lfhOff + 28, true);
+    const dataStart = lfhOff + 30 + lNameLen + lExtraLen;
+    const rawSlice = u8.subarray(dataStart, dataStart + compSize);
+
+    if (method === 0) {
+      files.set(name, new Uint8Array(rawSlice));
+    } else if (method === 8 && typeof DecompressionStream !== 'undefined') {
+      const ds = new DecompressionStream('deflate-raw');
+      const writer = ds.writable.getWriter();
+      writer.write(rawSlice);
+      writer.close();
+      const buf = await new Response(ds.readable).arrayBuffer();
+      files.set(name, new Uint8Array(buf));
+    }
+  }
+  return files;
+}
+
+async function loadPhotosphereRawZip(inputEl) {
+  const file = inputEl?.files?.[0];
+  if (inputEl) inputEl.value = '';
+  if (!file || sphereRunning) return;
+
+  try {
+    setSphereStatus(`Loading ${file.name}...`, 10);
+    const u8 = new Uint8Array(await file.arrayBuffer());
+    const files = await parseZipFileMap(u8);
+    const metaBytes = files.get('metadata.json');
+    if (!metaBytes) throw new Error('metadata.json not found in ZIP');
+    const meta = JSON.parse(new TextDecoder().decode(metaBytes));
+    if (!Array.isArray(meta.shots) || meta.shots.length === 0) {
+      throw new Error('No shots listed in metadata.json');
+    }
+
+    for (const old of sphereShots) { if (old.blobUrl) URL.revokeObjectURL(old.blobUrl); }
+    sphereShots = [];
+    sphereEqCanvas = null;
+    sphereDepthCanvas = null;
+    sphereInvDepth256 = null;
+    sphereSeamLabels256 = null;
+
+    if ($('chkSphereFlipYaw') && typeof meta.flipYaw === 'boolean') {
+      $('chkSphereFlipYaw').checked = meta.flipYaw;
+    }
+
+    for (let idx = 0; idx < meta.shots.length; idx++) {
+      const sm = meta.shots[idx];
+      const jpgBytes = files.get(sm.file);
+      if (!jpgBytes) continue;
+      setSphereStatus(`Decoding ${sm.file} (${idx + 1}/${meta.shots.length})...`, 15 + ((idx + 1) / meta.shots.length) * 65);
+      const decoded = await decodeJpegToShotData(jpgBytes);
+      sphereShots.push({
+        ...decoded,
+        jpgBytes: new Uint8Array(jpgBytes),
+        yawDeg: Number(sm.yawDeg || 0),
+        pitchDeg: Number(sm.pitchDeg || 0),
+        ax: Number(sm.ax ?? 0),
+        ay: Number(sm.ay ?? 1),
+        az: Number(sm.az ?? 0),
+        hasImu: (sm.ax !== undefined && sm.ay !== undefined && sm.az !== undefined),
+        cmdYaw: sm.cmdYawDeg ?? sm.yawDeg ?? 0,
+        cmdPitch: sm.cmdPitchDeg ?? sm.pitchDeg ?? 0,
+        dYaw: 0, dPitch: 0, dRoll: 0,
+        gR: 1, gG: 1, gB: 1,
+        kb: jpgBytes.length / 1024
+      });
+    }
+
+    if (sphereShots.length === 0) throw new Error('Could not decode any shots from ZIP');
+    if ($('camMetaPill')) $('camMetaPill').textContent = `${sphereShots.length} shots · ZIP`;
+    if (sphereShots.length >= 2) {
+      await runFullSpherePipeline();
+    } else {
+      sphereViewMode = '360';
+      stitchSpherePreview(false);
+      updateSphereButtons();
+      updateSphereStageDisplay();
+      setSphereStatus('Loaded 1 shot from ZIP.', 100);
+    }
+  } catch (err) {
+    setSphereStatus(`ZIP load error: ${err.message}`, 0);
+  }
+}
+
 function downloadPhotosphereRawZip() {
   if (sphereShots.length === 0) return;
   const meta = {
-    version: 'v0.10.2-raw',
+    version: 'v0.11.0-raw',
     capturedAt: new Date().toISOString(),
     device: 'M5Stack CoreS3 StackChan (GC0308)',
     aeLocked: !!$('chkSphereAeLock')?.checked,
     expMode: parseInt($('sphereExpSelect')?.value || '0', 10),
-    hfovSliderDeg: parseFloat($('sphereFovSlider')?.value || '51'),
+    hfovSliderDeg: parseFloat($('sphereFovSlider')?.value || String(SPHERE_DEFAULT_HFOV)),
     flipYaw: !!$('chkSphereFlipYaw')?.checked,
     shots: sphereShots.map((s, idx) => ({
       index: idx,
@@ -5350,8 +6211,9 @@ function downloadPhotosphereRawZip() {
       ax: Number((s.ax ?? 0).toFixed(4)),
       ay: Number((s.ay ?? 1).toFixed(4)),
       az: Number((s.az ?? 0).toFixed(4)),
-      alignDYaw: Number(s.dYaw.toFixed(3)),
-      alignDPitch: Number(s.dPitch.toFixed(3)),
+      alignDYaw: Number((s.dYaw || 0).toFixed(3)),
+      alignDPitch: Number((s.dPitch || 0).toFixed(3)),
+      alignDRoll: Number((s.dRoll || 0).toFixed(3)),
       bytes: s.jpgBytes ? s.jpgBytes.length : 0
     }))
   };
