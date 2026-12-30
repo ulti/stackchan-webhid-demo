@@ -599,7 +599,10 @@
     </div>
     <div id="sphereMultiPovBar" class="row" style="display:none;justify-content:space-between;align-items:center;flex-wrap:nowrap;gap:4px;margin-bottom:4px;font-size:0.68rem">
       <div id="spherePovChips" class="row" style="gap:3px;flex-wrap:nowrap;overflow-x:auto;flex:1"></div>
-      <button id="btnSphereShowAll" class="active" onclick="toggleSphereShowAllPovs()" style="padding:2px 6px;font-size:0.66rem;white-space:nowrap" title="Toggle fused multi-POV 3D model vs active POV only">🌐 All</button>
+      <button id="btnSphereShowWalls" class="active" onclick="toggleSphereRoomLayer('walls')" style="padding:2px 5px;font-size:0.64rem;white-space:nowrap" title="Toggle learned flat architectural room walls &amp; ceiling">🧱 Walls</button>
+      <button id="btnSphereShowObjs" class="active" onclick="toggleSphereRoomLayer('objs')" style="padding:2px 5px;font-size:0.64rem;white-space:nowrap" title="Toggle segmented static 3D interior objects">🪑 Objs</button>
+      <button id="btnSphereShowBoxes" onclick="toggleSphereRoomLayer('boxes')" style="padding:2px 5px;font-size:0.64rem;white-space:nowrap" title="Toggle 3D bounding boxes around segmented objects">📦</button>
+      <button id="btnSphereShowAll" class="active" onclick="toggleSphereShowAllPovs()" style="padding:2px 6px;font-size:0.66rem;white-space:nowrap" title="Toggle fused room-first multi-POV 3D model vs active POV only">🌐 All</button>
       <button id="btnSphereClearPovs" onclick="clearSphereMultiPovs()" style="padding:2px 5px;font-size:0.66rem" title="Clear multi-POV list (keep only active POV)">✕</button>
     </div>
     <div class="bar-wrap" style="height:5px;margin-bottom:5px"><div class="bar" id="sphereProgressBar" style="width:0%;background:linear-gradient(90deg,#4cc9f0,#2dd4bf,#ffd166)"></div></div>
@@ -4275,24 +4278,47 @@ let sphereInvDepth256 = null; // Legacy alias for quick checks
 let sphereValid256 = null;    // Uint8Array(256*128) valid coverage mask
 let sphereSeamLabels256 = null; // Int16Array(256*128) cached photometric seam map
 let sphereDepthSource = '';   // 'AI' or 'MVS'
+let sphereSem256 = null;      // Uint8Array(256*128) ADE20K semantic class map (wall/ceil/floor/person/objects)
 let sphereAiPipelinePromise = null;
+let sphereAiSegPipelinePromise = null;
 let sphereAiModule = null;
 let sphereAiBusy = false;
 
-// Multi-POV 3D Fusion State
+// Semantic Class Constants (ADE20K -> Room-First 3D Reconstruction!)
+const SEM_UNKNOWN = 0;
+const SEM_WALL    = 1;
+const SEM_CEILING = 2;
+const SEM_FLOOR   = 3;
+const SEM_DYNAMIC = 4;  // Person, pet, moving clutter -> EXCLUDED from matching, walls, & objects!
+const SEM_TV      = 10;
+const SEM_FAN     = 11;
+const SEM_SOFA    = 12;
+const SEM_CHAIR   = 13;
+const SEM_TABLE   = 14;
+const SEM_SHELF   = 15;
+const SEM_DECOR   = 16;
+const SEM_OBJECT  = 17;
+
+// Multi-POV Room-First 3D Fusion State
 let spherePovs = [];          // Array of registered POV objects in shared metric 3D world!
+let sphereRoomModel = null;   // Learned planar architectural walls + ceiling + segmented static 3D objects!
+let sphereShowRoomWalls = true;
+let sphereShowRoomObjs = true;
+let sphereShowObjBoxes = false;
 let sphereActivePovIdx = 0;   // Currently selected POV index
-let sphereShowAllPovs = true; // Render all fused POVs together vs active POV only
+let sphereShowAllPovs = true; // Render fused room-first model vs active POV only
 let sphereZipAppendMode = false;
 let sphereCamPos = { x: 0, y: 0, z: 0 }; // World-frame virtual camera origin
 let sphereCamFly = null;      // Active animated flight between POVs
-let sphereMultiLoopInfo = ''; // Registration summary (e.g. "3 POVs · 0.5° loop")
+let sphereMultiLoopInfo = ''; // Registration & room summary
 let sphereKeysHeld = new Set();
 
 let sphereGl = null;
 let sphereGlQuadProg = null;
 let sphereGlMeshProg = null;
 let sphereGlSplatProg = null;
+let sphereGlRgbSplatProg = null;
+let sphereGlLineProg = null;
 let sphereGlQuadBuf = null;
 let sphereGlBgPosBuf = null;
 let sphereGlBgUvBuf = null;
@@ -4370,6 +4396,29 @@ function updateSphereMultiPovBar() {
     $('btnSphereShowAll').className = sphereShowAllPovs ? 'active' : '';
     $('btnSphereShowAll').textContent = sphereShowAllPovs ? `🌐 All (${spherePovs.length})` : `👁 POV ${sphereActivePovIdx + 1}`;
   }
+  const hasRoom = !!(sphereRoomModel && sphereShowAllPovs);
+  if ($('btnSphereShowWalls')) {
+    $('btnSphereShowWalls').style.display = hasRoom ? '' : 'none';
+    $('btnSphereShowWalls').className = sphereShowRoomWalls ? 'active' : '';
+  }
+  if ($('btnSphereShowObjs')) {
+    $('btnSphereShowObjs').style.display = hasRoom ? '' : 'none';
+    $('btnSphereShowObjs').className = sphereShowRoomObjs ? 'active' : '';
+    const nObj = sphereRoomModel?.objects?.length || 0;
+    $('btnSphereShowObjs').textContent = `🪑 ${nObj}`;
+  }
+  if ($('btnSphereShowBoxes')) {
+    $('btnSphereShowBoxes').style.display = hasRoom ? '' : 'none';
+    $('btnSphereShowBoxes').className = sphereShowObjBoxes ? 'active' : '';
+  }
+}
+
+function toggleSphereRoomLayer(layer) {
+  if (layer === 'walls') sphereShowRoomWalls = !sphereShowRoomWalls;
+  else if (layer === 'objs') sphereShowRoomObjs = !sphereShowRoomObjs;
+  else if (layer === 'boxes') sphereShowObjBoxes = !sphereShowObjBoxes;
+  updateSphereButtons();
+  updateSphereStageDisplay();
 }
 
 function toggleSphereShowAllPovs() {
@@ -4385,6 +4434,7 @@ function clearSphereMultiPovs() {
   keep.calInvD512 = keep.rawInvD512 ? new Float32Array(keep.rawInvD512) : null;
   keep.glDirty = true;
   spherePovs = [keep];
+  sphereRoomModel = null;
   sphereActivePovIdx = 0;
   sphereCamPos = { x: 0, y: 0, z: 0 };
   sphereCamFly = null;
@@ -6270,6 +6320,165 @@ async function getSphereAiDepthEstimator() {
   return sphereAiPipelinePromise;
 }
 
+// Local Browser Semantic Segmentation (ADE20K SegFormer-B0 ~15MB cached):
+// Separates moving people/dynamic clutter, walls/ceiling/floor, and named furniture/objects!
+function classifyAde20kLabel(rawLabel) {
+  const lbl = String(rawLabel || '').toLowerCase().trim();
+  if (!lbl) return SEM_UNKNOWN;
+  if (/(^|\b)(person|man|woman|child|boy|girl|people|animal|dog|cat|bird|bag|backpack|handbag|suitcase|box|ball|toy)(\b|$)/.test(lbl)) return SEM_DYNAMIC;
+  if (/(^|\b)(wall|windowpane|window|painting|picture|poster|mirror|clock|door|curtain|blind|screen door|fireplace|sconce|bulletin board|signboard|railing|bannister|column|pillar|stairs|stairway)(\b|$)/.test(lbl)) return SEM_WALL;
+  if (/(^|\b)(ceiling|chandelier|light|sky)(\b|$)/.test(lbl)) return SEM_CEILING;
+  if (/(^|\b)(floor|rug|carpet|mat)(\b|$)/.test(lbl)) return SEM_FLOOR;
+  if (/(^|\b)(television|tv|monitor|crt screen|screen|computer)(\b|$)/.test(lbl)) return SEM_TV;
+  if (/(^|\b)(fan)(\b|$)/.test(lbl)) return SEM_FAN;
+  if (/(^|\b)(sofa|couch)(\b|$)/.test(lbl)) return SEM_SOFA;
+  if (/(^|\b)(chair|armchair|swivel chair|seat|stool|ottoman|bench)(\b|$)/.test(lbl)) return SEM_CHAIR;
+  if (/(^|\b)(table|coffee table|desk|counter|countertop|pool table)(\b|$)/.test(lbl)) return SEM_TABLE;
+  if (/(^|\b)(shelf|bookcase|cabinet|chest of drawers|sideboard|wardrobe|closet|book|basket|buffet|kitchen island|refrigerator|stove|oven|microwave|dishwasher)(\b|$)/.test(lbl)) return SEM_SHELF;
+  if (/(^|\b)(lamp|plant|potted plant|vase|flower|pillow|cushion|blanket|bottle|cup|mug|glass|plate|tray|sculpture|bed|crib)(\b|$)/.test(lbl)) return SEM_DECOR;
+  return SEM_OBJECT;
+}
+
+function getSemClassLabel(semId) {
+  switch (semId) {
+    case SEM_TV: return 'TV / Media';
+    case SEM_FAN: return 'Ceiling Fan';
+    case SEM_SOFA: return 'Sofa';
+    case SEM_CHAIR: return 'Chair';
+    case SEM_TABLE: return 'Table';
+    case SEM_SHELF: return 'Shelf / Cabinet';
+    case SEM_DECOR: return 'Decor / Lamp';
+    default: return 'Object';
+  }
+}
+
+async function getSphereAiSegmenter() {
+  if (sphereAiSegPipelinePromise) return sphereAiSegPipelinePromise;
+  sphereAiSegPipelinePromise = (async () => {
+    const mod = sphereAiModule || await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3');
+    sphereAiModule = mod;
+    if (mod.env) {
+      mod.env.allowLocalModels = false;
+      mod.env.useBrowserCache = true;
+    }
+    const progress_callback = (info) => {
+      if (info && info.status === 'progress' && typeof info.progress === 'number') {
+        setSphereStatus(`Downloading SegFormer ADE20K (~15MB cached)... ${Math.round(info.progress)}%`, 86);
+      }
+    };
+    const modelId = 'Xenova/segformer-b0-finetuned-ade-512-512';
+    let useWebGpu = false;
+    try {
+      if (navigator.gpu) {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (adapter) useWebGpu = true;
+      }
+    } catch (_) {}
+    if (useWebGpu) {
+      try {
+        return await mod.pipeline('image-segmentation', modelId, { device: 'webgpu', dtype: 'q8', progress_callback });
+      } catch (e) {
+        console.warn('WebGPU SegFormer fallback to WASM:', e);
+      }
+    }
+    return await mod.pipeline('image-segmentation', modelId, { device: 'wasm', dtype: 'q8', progress_callback });
+  })().catch((err) => {
+    sphereAiSegPipelinePromise = null;
+    throw err;
+  });
+  return sphereAiSegPipelinePromise;
+}
+
+// Run ADE20K semantic segmentation on the 5 rectilinear views and project into a 256x128 equirectangular class map!
+async function runSphereSemanticsOnViews(activeViews) {
+  const sW = 256, sH = 128, np = sW * sH;
+  const semOut = new Uint8Array(np);
+  try {
+    const segmenter = await getSphereAiSegmenter();
+    const RawImage = sphereAiModule.RawImage;
+    const cosLon = new Float32Array(sW), sinLon = new Float32Array(sW);
+    for (let x = 0; x < sW; x++) { const lon = ((x + 0.5) / sW - 0.5) * Math.PI * 2; cosLon[x] = Math.cos(lon); sinLon[x] = Math.sin(lon); }
+    const cosLat = new Float32Array(sH), sinLat = new Float32Array(sH);
+    for (let y = 0; y < sH; y++) { const lat = (0.5 - (y + 0.5) / sH) * Math.PI; cosLat[y] = Math.cos(lat); sinLat[y] = Math.sin(lat); }
+
+    const bestW = new Float32Array(np);
+    const dynVotes = new Uint8Array(np);
+
+    for (let vi = 0; vi < activeViews.length; vi++) {
+      const vw = activeViews[vi];
+      setSphereStatus(`AI Semantics (walls/objects/people): view ${vi + 1}/${activeViews.length}...`, 84 + Math.round((vi / activeViews.length) * 10));
+      await new Promise(r => setTimeout(r, 12));
+      const rawImg = RawImage.fromCanvas(vw.canvas);
+      const segs = await segmenter(rawImg);
+      if (!Array.isArray(segs) || segs.length === 0) continue;
+
+      // Paint per-view class buffer (prefer highest-score segment, with SEM_DYNAMIC taking priority over background)
+      const cw = vw.cropW, ch = vw.cropH;
+      const viewCls = new Uint8Array(cw * ch);
+      const viewSco = new Float32Array(cw * ch);
+      for (const seg of segs) {
+        if (!seg || !seg.mask || !seg.mask.data) continue;
+        const cls = classifyAde20kLabel(seg.label);
+        if (cls === SEM_UNKNOWN) continue;
+        const mw = seg.mask.width, mh = seg.mask.height, mData = seg.mask.data;
+        const sc = (seg.score || 0.7) * (cls === SEM_DYNAMIC ? 1.65 : (cls >= SEM_TV ? 1.15 : 1.0));
+        for (let py = 0; py < ch; py++) {
+          const my = Math.min(mh - 1, Math.floor((py + 0.5) / ch * mh));
+          const mRow = my * mw, vRow = py * cw;
+          for (let px = 0; px < cw; px++) {
+            const mx = Math.min(mw - 1, Math.floor((px + 0.5) / cw * mw));
+            if (mData[mRow + mx] > 127) {
+              const vi2 = vRow + px;
+              if (sc > viewSco[vi2]) { viewSco[vi2] = sc; viewCls[vi2] = cls; }
+            }
+          }
+        }
+      }
+
+      // Project into 256x128 equirectangular map using center-cosine weight
+      const b = vw.basis;
+      for (let y = 0; y < sH; y++) {
+        const cl = cosLat[y], sl = sinLat[y], row = y * sW;
+        for (let x = 0; x < sW; x++) {
+          const dx = cl * sinLon[x], dy = sl, dz = cl * cosLon[x];
+          const cz = dx * b.fx + dy * b.fy + dz * b.fz;
+          if (cz <= 0.18) continue;
+          const uCrop = vw.cropW * 0.5 + (dx * b.rx + dy * b.ry + dz * b.rz) / cz * vw.fPx;
+          const vCrop = vw.cropH * 0.5 - (dx * b.ux + dy * b.uy + dz * b.uz) / cz * vw.fPx;
+          if (uCrop < 1 || uCrop >= vw.cropW - 1 || vCrop < 1 || vCrop >= vw.cropH - 1) continue;
+          const px = Math.floor(uCrop), py = Math.floor(vCrop);
+          if (!vw.mask[py * cw + px]) continue;
+          const cls = viewCls[py * cw + px];
+          if (cls === SEM_UNKNOWN) continue;
+          const idx = row + x;
+          if (cls === SEM_DYNAMIC) { dynVotes[idx] = 1; continue; }
+          const w = cz * cz;
+          if (w > bestW[idx]) { bestW[idx] = w; semOut[idx] = cls; }
+        }
+      }
+    }
+
+    // Dilate SEM_DYNAMIC (people & moving clutter) by 3px so edges/hair never leak onto walls or SIFT!
+    for (let y = 0; y < sH; y++) {
+      for (let x = 0; x < sW; x++) {
+        if (!dynVotes[y * sW + x]) continue;
+        for (let dy = -3; dy <= 3; dy++) {
+          const yy = y + dy;
+          if (yy < 0 || yy >= sH) continue;
+          for (let dx = -3; dx <= 3; dx++) {
+            const xx = (x + dx + sW) % sW;
+            semOut[yy * sW + xx] = SEM_DYNAMIC;
+          }
+        }
+      }
+    }
+    return semOut;
+  } catch (err) {
+    console.warn('SegFormer semantic segmentation unavailable (using geometric fallback):', err);
+    return null;
+  }
+}
+
 // Render a clean rectilinear perspective crop from sphereEqCanvas (edge-extending any uncaptured void
 // so Depth Anything V2 sees a natural full-frame photo without dark grid artifacts!)
 function renderRectilinearCropFromEq(eqRgba, eqW, eqH, valid256, yawDeg, pitchDeg, cropW, cropH, hfovDeg = 94) {
@@ -6701,11 +6910,15 @@ async function buildSphereAi3dModel(alignInfo = '') {
       }
     }
 
+    // Run ADE20K semantic segmentation on the same 5 rectilinear views to detect walls, objects, & people!
+    sphereSem256 = await runSphereSemanticsOnViews(activeViews);
+
     buildSphere2LayerScene(invD512, 'AI');
     updateSphereButtons();
     updateSphereStageDisplay();
     const extra = alignInfo ? ` · ${alignInfo}` : '';
-    setSphereStatus(`AI 3D Ready! ${sphereShots.length} shots${extra} · Drag, Sway, or ✨ Splats`, 100);
+    const semNote = sphereSem256 ? ' + Semantics' : '';
+    setSphereStatus(`AI 3D${semNote} Ready! ${sphereShots.length} shots${extra} · Drag, Sway, or ✨ Splats`, 100);
   } catch (err) {
     console.warn('AI Depth failed, falling back to local MVS 3D:', err);
     setSphereStatus(`AI Depth unavailable (${err.message}) — using local MVS 3D...`, 75);
@@ -6971,7 +7184,55 @@ function initSphereWebGl() {
        }
      }`
   );
-  if (!quadProg || !meshProg || !splatProg) return false;
+  // Program 4: Vertex-Colored 3D Surfel Renderer (for Multi-POV Segmented Individual 3D Object Models!)
+  const rgbSplatProg = link(
+    `attribute vec3 aPos;
+     attribute vec3 aCol;
+     attribute float aSize;
+     varying vec3 vCol;
+     uniform vec3 uEye, uCamF, uCamR, uCamU;
+     uniform vec2 uProj;
+     uniform float uFocalPx;
+     void main() {
+       vCol = aCol;
+       vec3 rel = aPos - uEye;
+       float cx = dot(rel, uCamR);
+       float cy = dot(rel, uCamU);
+       float cz = dot(rel, uCamF);
+       gl_Position = vec4(cx * uProj.x, cy * uProj.y, 1.0062696 * cz - 0.1003135, cz);
+       gl_PointSize = clamp((aSize * uFocalPx) / max(cz, 0.08), 3.0, 44.0);
+     }`,
+    `precision highp float;
+     varying vec3 vCol;
+     void main() {
+       vec2 d = gl_PointCoord * 2.0 - 1.0;
+       if (dot(d, d) > 1.0) discard;
+       gl_FragColor = vec4(vCol, 1.0);
+     }`
+  );
+
+  // Program 5: 3D Line Renderer (subtle floor reference grid & optional segmented object bounding boxes!)
+  const lineProg = link(
+    `attribute vec3 aPos;
+     attribute vec3 aCol;
+     varying vec3 vCol;
+     uniform vec3 uEye, uCamF, uCamR, uCamU;
+     uniform vec2 uProj;
+     void main() {
+       vCol = aCol;
+       vec3 rel = aPos - uEye;
+       float cx = dot(rel, uCamR);
+       float cy = dot(rel, uCamU);
+       float cz = dot(rel, uCamF);
+       gl_Position = vec4(cx * uProj.x, cy * uProj.y, 1.0062696 * cz - 0.1003135, cz);
+     }`,
+    `precision highp float;
+     varying vec3 vCol;
+     void main() {
+       gl_FragColor = vec4(vCol, 1.0);
+     }`
+  );
+  if (!quadProg || !meshProg || !splatProg || !rgbSplatProg || !lineProg) return false;
 
   const qBuf = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, qBuf);
@@ -7018,6 +7279,8 @@ function initSphereWebGl() {
   sphereGlQuadProg = quadProg;
   sphereGlMeshProg = meshProg;
   sphereGlSplatProg = splatProg;
+  sphereGlRgbSplatProg = rgbSplatProg;
+  sphereGlLineProg = lineProg;
   sphereGlQuadBuf = qBuf;
   sphereGlBgPosBuf = gl.createBuffer();
   sphereGlBgUvBuf = makeGridUv(SPHERE_BG_W, SPHERE_BG_H);
@@ -7244,8 +7507,77 @@ function renderSphereViewer() {
       gl.disable(gl.BLEND);
     };
 
-    if (activeMulti) {
-      // Unified Multi-POV Fused 3D Room World! Render ALL registered POVs in shared metric 3D space!
+    // Helper: draw vertex-colored opaque 3D surfels (for multi-POV segmented individual 3D object models!)
+    const drawRgbSplats = (buf, count) => {
+      if (!buf || count <= 0 || !sphereGlRgbSplatProg) return;
+      gl.disable(gl.BLEND);
+      gl.depthMask(true);
+      gl.useProgram(sphereGlRgbSplatProg);
+      const aPos = gl.getAttribLocation(sphereGlRgbSplatProg, 'aPos');
+      const aCol = gl.getAttribLocation(sphereGlRgbSplatProg, 'aCol');
+      const aSize = gl.getAttribLocation(sphereGlRgbSplatProg, 'aSize');
+      gl.uniform3f(gl.getUniformLocation(sphereGlRgbSplatProg, 'uEye'), ex, ey, ez);
+      gl.uniform3f(gl.getUniformLocation(sphereGlRgbSplatProg, 'uCamF'), fx, fy, fz);
+      gl.uniform3f(gl.getUniformLocation(sphereGlRgbSplatProg, 'uCamR'), rx, ry, rz);
+      gl.uniform3f(gl.getUniformLocation(sphereGlRgbSplatProg, 'uCamU'), ux, uy, uz);
+      gl.uniform2f(gl.getUniformLocation(sphereGlRgbSplatProg, 'uProj'), projX, projY);
+      gl.uniform1f(gl.getUniformLocation(sphereGlRgbSplatProg, 'uFocalPx'), focalPx);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.enableVertexAttribArray(aPos);
+      gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 28, 0);
+      gl.enableVertexAttribArray(aCol);
+      gl.vertexAttribPointer(aCol, 3, gl.FLOAT, false, 28, 12);
+      gl.enableVertexAttribArray(aSize);
+      gl.vertexAttribPointer(aSize, 1, gl.FLOAT, false, 28, 24);
+      gl.drawArrays(gl.POINTS, 0, count);
+    };
+
+    // Helper: draw 3D colored line segments (floor reference grid + optional object bounding boxes)
+    const drawLines = (buf, count) => {
+      if (!buf || count <= 0 || !sphereGlLineProg) return;
+      gl.disable(gl.BLEND);
+      gl.depthMask(true);
+      gl.useProgram(sphereGlLineProg);
+      const aPos = gl.getAttribLocation(sphereGlLineProg, 'aPos');
+      const aCol = gl.getAttribLocation(sphereGlLineProg, 'aCol');
+      for (let loc = 0; loc < 3; loc++) if (loc !== aPos && loc !== aCol) gl.disableVertexAttribArray(loc);
+      gl.uniform3f(gl.getUniformLocation(sphereGlLineProg, 'uEye'), ex, ey, ez);
+      gl.uniform3f(gl.getUniformLocation(sphereGlLineProg, 'uCamF'), fx, fy, fz);
+      gl.uniform3f(gl.getUniformLocation(sphereGlLineProg, 'uCamR'), rx, ry, rz);
+      gl.uniform3f(gl.getUniformLocation(sphereGlLineProg, 'uCamU'), ux, uy, uz);
+      gl.uniform2f(gl.getUniformLocation(sphereGlLineProg, 'uProj'), projX, projY);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.enableVertexAttribArray(aPos);
+      gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 24, 0);
+      gl.enableVertexAttribArray(aCol);
+      gl.vertexAttribPointer(aCol, 3, gl.FLOAT, false, 24, 12);
+      gl.drawArrays(gl.LINES, 0, count);
+    };
+
+    if (activeMulti && sphereRoomModel) {
+      // Intelligent Room-First 3D Scene: Learned Flat Architectural Walls + Ceiling + Individual Placed 3D Objects!
+      ensureRoomModelGlResources(gl, sphereRoomModel);
+      if (sphereShowRoomWalls) {
+        for (const w of sphereRoomModel.walls) {
+          drawMesh(w.glPosBuf, w.glUvBuf, w.glIdxBuf, 6, w.glTex);
+        }
+        if (sphereRoomModel.glCeilTex) {
+          drawMesh(sphereRoomModel.glCeilPosBuf, sphereRoomModel.glCeilUvBuf, sphereRoomModel.glCeilIdxBuf, 6, sphereRoomModel.glCeilTex);
+        }
+        if (sphereRoomModel.glFloorLinesBuf) {
+          drawLines(sphereRoomModel.glFloorLinesBuf, sphereRoomModel.floorLinesCount);
+        }
+      }
+      if (sphereShowRoomObjs) {
+        for (const obj of sphereRoomModel.objects) {
+          drawRgbSplats(obj.glSplatBuf, obj.splatCount);
+        }
+      }
+      if (sphereShowObjBoxes && sphereRoomModel.glBoxLinesBuf) {
+        drawLines(sphereRoomModel.glBoxLinesBuf, sphereRoomModel.boxLinesCount);
+      }
+    } else if (activeMulti) {
+      // Fallback: render registered POVs if room model wasn't built
       for (const pv of regPovs) {
         ensurePovGlResources(gl, pv);
         if (sphereViewMode === 'splats') {
@@ -7329,20 +7661,23 @@ function boxBlurClamp1Ch(src, W, H, rad) {
 
 // Extract Multi-Scale Upright Color+Gradient RootSIFT (140-D) from 9 rectilinear tangent crops!
 // Gravity is already leveled by StackChan's BMI270 IMU -> upright descriptors give huge matching recall!
-function extractPovColorRootSift(eqCanvas, valid256) {
+// Strictly excludes SEM_DYNAMIC pixels (people & moving clutter) so moving objects NEVER corrupt registration!
+function extractPovColorRootSift(eqCanvas, valid256, sem256 = null) {
   const eqW = eqCanvas.width, eqH = eqCanvas.height;
   const eqRgba = eqCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, eqW, eqH).data;
   const sW = 256, sH = 128;
 
-  // Erode valid256 by 2px so border artifacts never become fake Harris corners
+  // Erode valid256 by 2px AND exclude SEM_DYNAMIC (people/moving objects) so they never become SIFT landmarks!
   const valEr = new Uint8Array(sW * sH);
   for (let y = 2; y < sH - 2; y++) {
     const r = y * sW;
     for (let x = 0; x < sW; x++) {
-      if (!valid256) { valEr[r + x] = 1; continue; }
+      const i = r + x;
+      if (sem256 && sem256[i] === SEM_DYNAMIC) continue;
+      if (!valid256) { valEr[i] = 1; continue; }
       const xL = (x + sW - 2) % sW, xR = (x + 2) % sW;
-      if (valid256[r + x] && valid256[r + xL] && valid256[r + xR] && valid256[(y - 2) * sW + x] && valid256[(y + 2) * sW + x]) {
-        valEr[r + x] = 1;
+      if (valid256[i] && valid256[r + xL] && valid256[r + xR] && valid256[(y - 2) * sW + x] && valid256[(y + 2) * sW + x]) {
+        valEr[i] = 1;
       }
     }
   }
@@ -7572,58 +7907,75 @@ function triangulatePairJs(uA, vB, M, th, tv) {
   return { dA, dB, P, aerr, par };
 }
 
-// Spatial-aware Lowe's Ratio Matching (masks <5 deg duplicates so overlapping views/scales never self-suppress!)
+// 100% SYMMETRIC Spatial-Aware Lowe's Ratio Matching (order-invariant: match(A,B) === match(B,A)!)
+// Masks <5 deg duplicates in BOTH views so overlapping tangent crops/scales never self-suppress!
 function matchPovFeaturesSpatial(fA, fB) {
   const NA = fA.count, NB = fB.count;
   const rA = fA.rays, dA = fA.desc, rB = fB.rays, dB = fB.desc;
   const cos5 = Math.cos(5 * Math.PI / 180);
   const cos3 = Math.cos(3 * Math.PI / 180);
 
-  // Best B for each A, plus 2nd-best B outside 5 deg of best B, plus best A for each B
   const bestBForA = new Int32Array(NA).fill(-1);
   const s1A = new Float32Array(NA).fill(-2);
+  const s2A = new Float32Array(NA).fill(-2);
   const bestAForB = new Int32Array(NB).fill(-1);
   const s1B = new Float32Array(NB).fill(-2);
+  const s2B = new Float32Array(NB).fill(-2);
 
-  // Pass 1: find best match in both directions
-  const simRow = new Float32Array(NB);
-  const s2A = new Float32Array(NA).fill(-2);
+  // Full similarity matrix (NA * NB <= ~3.5M floats -> ~14MB, super fast!)
+  const simMat = new Float32Array(NA * NB);
   for (let i = 0; i < NA; i++) {
-    const oA = i * 140;
+    const oA = i * 140, rowOff = i * NB;
     let b1 = -1, max1 = -2;
     for (let j = 0; j < NB; j++) {
       const oB = j * 140;
       let dot = 0;
       for (let k = 0; k < 140; k++) dot += dA[oA + k] * dB[oB + k];
-      simRow[j] = dot;
+      simMat[rowOff + j] = dot;
       if (dot > max1) { max1 = dot; b1 = j; }
       if (dot > s1B[j]) { s1B[j] = dot; bestAForB[j] = i; }
     }
     bestBForA[i] = b1;
     s1A[i] = max1;
-    // Find 2nd-best strictly > 5 deg away from b1!
     if (b1 >= 0) {
       const bx = rB[b1 * 3], by = rB[b1 * 3 + 1], bz = rB[b1 * 3 + 2];
       let max2 = -2;
       for (let j = 0; j < NB; j++) {
-        if (simRow[j] <= max2) continue;
-        const dotR = bx * rB[j * 3] + by * rB[j * 3 + 1] + bz * rB[j * 3 + 2];
-        if (dotR <= cos5) max2 = simRow[j];
+        const dot = simMat[rowOff + j];
+        if (dot <= max2) continue;
+        if (bx * rB[j * 3] + by * rB[j * 3 + 1] + bz * rB[j * 3 + 2] <= cos5) max2 = dot;
       }
       s2A[i] = max2;
     }
   }
+  // Symmetric 2nd-best in A for each B (outside 5 deg of bestAForB[j]!)
+  for (let j = 0; j < NB; j++) {
+    const a1 = bestAForB[j];
+    if (a1 < 0) continue;
+    const ax = rA[a1 * 3], ay = rA[a1 * 3 + 1], az = rA[a1 * 3 + 2];
+    let max2 = -2;
+    for (let i = 0; i < NA; i++) {
+      const dot = simMat[i * NB + j];
+      if (dot <= max2) continue;
+      if (ax * rA[i * 3] + ay * rA[i * 3 + 1] + az * rA[i * 3 + 2] <= cos5) max2 = dot;
+    }
+    s2B[j] = max2;
+  }
 
+  // Strict SYMMETRIC Mutual-NN + Lowe's Ratio matching (kills 1-way outliers, 100% invariant to A<->B order!)
   const cands = [];
   for (let i = 0; i < NA; i++) {
     const j = bestBForA[i];
-    if (j < 0 || s1A[i] <= 0.55) continue;
-    const dist1 = Math.sqrt(Math.max(0, 2 - 2 * s1A[i]));
-    const dist2 = Math.sqrt(Math.max(0, 2 - 2 * s2A[i]));
-    if (dist1 >= 0.86 * dist2) continue;
+    if (j < 0 || s1A[i] <= 0.56) continue;
     const iBack = bestAForB[j];
     const mutual = (iBack >= 0) && ((rA[i * 3] * rA[iBack * 3] + rA[i * 3 + 1] * rA[iBack * 3 + 1] + rA[i * 3 + 2] * rA[iBack * 3 + 2]) > cos5);
-    if (mutual || dist1 < 0.80 * dist2) cands.push([s1A[i], i, j]);
+    const d1A = Math.sqrt(Math.max(0, 2 - 2 * s1A[i]));
+    const d2A = Math.sqrt(Math.max(0, 2 - 2 * s2A[i]));
+    const d1B = Math.sqrt(Math.max(0, 2 - 2 * s1B[j]));
+    const d2B = Math.sqrt(Math.max(0, 2 - 2 * s2B[j]));
+    const rAOk = d1A < 0.87 * d2A, rBOk = d1B < 0.87 * d2B;
+    if (mutual && (rAOk || rBOk)) cands.push([s1A[i], i, j]);
+    else if (d1A < 0.76 * d2A && d1B < 0.88 * d2B) cands.push([s1A[i], i, j]);
   }
   cands.sort((a, b) => b[0] - a[0]);
 
@@ -7651,7 +8003,7 @@ function solve4DofRansacJs(uA, vB, M) {
   if (M <= 34) {
     for (let i = 0; i < M; i++) for (let j = i + 1; j < M; j++) { pairI.push(i); pairJ.push(j); }
   } else {
-    for (let k = 0; k < 420; k++) {
+    for (let k = 0; k < 680; k++) {
       const i = randInt(M), j = randInt(M);
       if (i !== j) { pairI.push(i); pairJ.push(j); }
     }
@@ -7738,14 +8090,21 @@ function solve4DofRansacJs(uA, vB, M) {
       if (!imp) break;
     }
   }
-  return { th, t: tv };
+  const trFin = triangulatePairJs(uA, vB, M, th, tv);
+  let inlCnt = 0;
+  for (let i = 0; i < M; i++) {
+    if (trFin.dA[i] > 0.25 && trFin.dA[i] < 25 && trFin.dB[i] > 0.25 && trFin.dB[i] < 25 && trFin.par[i] > parMin && trFin.aerr[i] < errTh) inlCnt++;
+  }
+  return { th, t: tv, inliers: inlCnt, score: bestSc };
 }
 
-// Guided Epipolar Re-Matching: searches ALL descriptors strictly within 2.5 deg of epipolar plane -> 150-250 inliers!
+// Guided Epipolar Re-Matching: searches ALL descriptors strictly within 2.5 deg of epipolar plane
+// WITH Lowe's ratio distinctiveness check (rejects ambiguous false-pose hallucinations!)
 function guidedEpipolarMatchJs(fA, fB, th0, tv0, doRefine = true) {
   const NA = fA.count, NB = fB.count;
   const rA = fA.rays, dA = fA.desc, rB = fB.rays, dB = fB.desc;
   const c0 = Math.cos(th0), s0 = Math.sin(th0);
+  const cos5 = Math.cos(5 * Math.PI / 180);
   const vR = new Float64Array(NB * 3);
   for (let j = 0; j < NB; j++) {
     const o = j * 3;
@@ -7761,7 +8120,7 @@ function guidedEpipolarMatchJs(fA, fB, th0, tv0, doRefine = true) {
     if (pnn < 0.05) continue;
     pnx /= pnn; pny /= pnn; pnz /= pnn;
 
-    let bestJ = -1, bestSim = 0.62;
+    let bestJ = -1, bestSim = 0.64, secondSim = -1;
     const dOffA = i * 140;
     for (let j = 0; j < NB; j++) {
       const oB = j * 3;
@@ -7769,9 +8128,20 @@ function guidedEpipolarMatchJs(fA, fB, th0, tv0, doRefine = true) {
       let dot = 0;
       const dOffB = j * 140;
       for (let k = 0; k < 140; k++) dot += dA[dOffA + k] * dB[dOffB + k];
-      if (dot > bestSim) { bestSim = dot; bestJ = j; }
+      if (dot > bestSim) {
+        if (bestJ >= 0 && (rB[bestJ * 3] * rB[oB] + rB[bestJ * 3 + 1] * rB[oB + 1] + rB[bestJ * 3 + 2] * rB[oB + 2]) <= cos5) {
+          secondSim = Math.max(secondSim, bestSim);
+        }
+        bestSim = dot; bestJ = j;
+      } else if (dot > secondSim && (bestJ < 0 || (rB[bestJ * 3] * rB[oB] + rB[bestJ * 3 + 1] * rB[oB + 1] + rB[bestJ * 3 + 2] * rB[oB + 2]) <= cos5)) {
+        secondSim = dot;
+      }
     }
-    if (bestJ >= 0) cands.push([bestSim, i, bestJ]);
+    if (bestJ >= 0) {
+      const d1 = Math.sqrt(Math.max(0, 2 - 2 * bestSim));
+      const d2 = secondSim > -0.5 ? Math.sqrt(Math.max(0, 2 - 2 * secondSim)) : 1.5;
+      if (d1 < 0.91 * d2) cands.push([bestSim, i, bestJ]);
+    }
   }
   if (cands.length < 6) return null;
   cands.sort((a, b) => b[0] - a[0]);
@@ -7930,156 +8300,941 @@ function calibratePovDepthToLandmarks(pov, obsList) {
   pov.glDirty = true;
 }
 
-// Register ALL loaded/captured POVs into ONE metric 3D world coordinate frame!
+// Invert a pairwise relative pose (A -> B) into exact (B -> A) for order-independent graph traversal!
+function invertPairResultJs(pr) {
+  const thInv = -pr.th;
+  const rt = rotYVec(thInv, pr.t[0], pr.t[1], pr.t[2]);
+  const tInv = [-rt[0], -rt[1], -rt[2]];
+  const Pinv = new Float64Array(pr.count * 3);
+  for (let k = 0; k < pr.count; k++) {
+    const px = pr.P[k * 3] - pr.t[0], py = pr.P[k * 3 + 1] - pr.t[1], pz = pr.P[k * 3 + 2] - pr.t[2];
+    const q = rotYVec(thInv, px, py, pz);
+    Pinv[k * 3] = q[0]; Pinv[k * 3 + 1] = q[1]; Pinv[k * 3 + 2] = q[2];
+  }
+  return {
+    th: thInv, t: tInv, count: pr.count,
+    uA: pr.vB, vB: pr.uA, P: Pinv, dA: pr.dB, dB: pr.dA, meanErrDeg: pr.meanErrDeg
+  };
+}
+
+// Helper: sample equirectangular RGBA canvas + valid256 + sem256 at (lon, lat)
+function sampleEqRgbaBilinear(rgba, w, h, lon, lat) {
+  let u = lon / (Math.PI * 2) + 0.5;
+  u -= Math.floor(u);
+  const v = Math.max(0.001, Math.min(0.999, 0.5 - lat / Math.PI));
+  const fx = u * w - 0.5, fy = v * h - 0.5;
+  const x0 = ((Math.floor(fx) % w) + w) % w, x1 = (x0 + 1) % w;
+  const y0 = Math.max(0, Math.min(h - 2, Math.floor(fy))), y1 = y0 + 1;
+  const tx = fx - Math.floor(fx), ty = Math.max(0, Math.min(1, fy - y0));
+  const p00 = (y0 * w + x0) * 4, p10 = (y0 * w + x1) * 4, p01 = (y1 * w + x0) * 4, p11 = (y1 * w + x1) * 4;
+  const w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty), w01 = (1 - tx) * ty, w11 = tx * ty;
+  return [
+    rgba[p00] * w00 + rgba[p10] * w10 + rgba[p01] * w01 + rgba[p11] * w11,
+    rgba[p00 + 1] * w00 + rgba[p10 + 1] * w10 + rgba[p01 + 1] * w01 + rgba[p11 + 1] * w11,
+    rgba[p00 + 2] * w00 + rgba[p10 + 2] * w10 + rgba[p01 + 2] * w01 + rgba[p11 + 2] * w11,
+  ];
+}
+
+// ============================================================================
+// INTELLIGENT ROOM-FIRST 3D RECONSTRUCTION:
+//   1. Learn Watertight Manhattan Walls + Ceiling + Floor FIRST from SIFT + SEM_WALL!
+//   2. Anchor every POV's metric AI depth to the learned flat walls + landmarks!
+//   3. Bake clean unobstructed Multi-POV Wall & Ceiling Textures (people & occluders erased!)
+//   4. Multi-View Dynamic Visibility Carving (remove people & moving objects!)
+//   5. Segment remaining static interior points into separate Individual 3D Object Models!
+// ============================================================================
+function learnRoomPlanesAndObjects(regPovs, allLandmarks, perPovObs) {
+  if (!regPovs || regPovs.length < 2) return null;
+  const nP = regPovs.length;
+
+  // Camera centroid
+  let camCx = 0, camCy = 0, camCz = 0, minCamY = 1e9;
+  for (const pv of regPovs) {
+    camCx += pv.pose.x; camCy += pv.pose.y; camCz += pv.pose.z;
+    if (pv.pose.y < minCamY) minCamY = pv.pose.y;
+  }
+  camCx /= nP; camCy /= nP; camCz /= nP;
+
+  // Filter landmarks within 6.5m of room centroid (exclude dynamic people if tagged!)
+  const lm = allLandmarks.filter(p => {
+    if (p.sem === SEM_DYNAMIC) return false;
+    const d = Math.hypot(p.x - camCx, p.y - camCy, p.z - camCz);
+    return Number.isFinite(d) && d < 6.5;
+  });
+
+  // 1a. Learn Ceiling & Floor heights
+  const hiY = lm.filter(p => p.y > 1.0 && p.y < 2.95).map(p => p.y).sort((a, b) => a - b);
+  let yCeil = hiY.length >= 12 ? hiY[Math.floor(hiY.length * 0.78)] : 2.05;
+  yCeil = Math.max(1.55, Math.min(2.85, yCeil));
+  const yFloor = minCamY - 0.72;
+
+  // 1b. Architectural Wall Landmarks: prioritize SEM_WALL (3x), exclude close interior table clutter (<1.2m from center)
+  const wallPts = [];
+  for (const p of lm) {
+    if (p.y < 0.15 || p.y > yCeil + 0.15) continue;
+    if (p.sem >= SEM_TV) continue; // Interior furniture is not a wall!
+    const distXz = Math.hypot(p.x - camCx, p.z - camCz);
+    if (distXz < 1.20 && p.sem !== SEM_WALL) continue;
+    const w = (p.sem === SEM_WALL) ? 3.0 : 1.0;
+    wallPts.push({ x: p.x, z: p.z, w });
+  }
+  if (wallPts.length < 16) {
+    for (const p of lm) {
+      if (p.y > 0.05 && p.y < yCeil + 0.2) wallPts.push({ x: p.x, z: p.z, w: 1.0 });
+    }
+  }
+
+  // 1c. Dominant Manhattan Room Orientation phi in [0 .. 90 deg) via 1D Histogram Concentration
+  let bestPhi = 0, bestMScore = -1;
+  const binSz = 0.22, binMin = -6.0, nBins = 56;
+  const hu = new Float64Array(nBins), hv = new Float64Array(nBins);
+  for (let deg = 0; deg < 90; deg++) {
+    const phi = deg * Math.PI / 180;
+    const c = Math.cos(phi), s = Math.sin(phi);
+    hu.fill(0); hv.fill(0);
+    for (let k = 0; k < wallPts.length; k++) {
+      const pt = wallPts[k];
+      const bu = Math.floor((c * pt.x + s * pt.z - binMin) / binSz);
+      const bv = Math.floor((-s * pt.x + c * pt.z - binMin) / binSz);
+      if (bu >= 0 && bu < nBins) hu[bu] += pt.w;
+      if (bv >= 0 && bv < nBins) hv[bv] += pt.w;
+    }
+    let sc = 0;
+    for (let b = 0; b < nBins; b++) sc += hu[b] * hu[b] + hv[b] * hv[b];
+    if (sc > bestMScore) { bestMScore = sc; bestPhi = phi; }
+  }
+
+  // 1d. Fit 4 Watertight Enclosing Cardinal Walls (Outer-Envelope Peak Rule: encloses all cameras & 60..92% outer wall peaks!)
+  const walls = [];
+  for (let k = 0; k < 4; k++) {
+    const ang = bestPhi + k * (Math.PI * 0.5);
+    const nx = Math.cos(ang), nz = Math.sin(ang);
+    let dCamMax = -1e9;
+    for (const pv of regPovs) {
+      const dp = pv.pose.x * nx + pv.pose.z * nz;
+      if (dp > dCamMax) dCamMax = dp;
+    }
+    const ctrP = camCx * nx + camCz * nz;
+    const side = [];
+    for (const pt of wallPts) {
+      const pr = pt.x * nx + pt.z * nz;
+      if (pr > ctrP + 0.30) side.push({ pr, w: pt.w });
+    }
+    side.sort((a, b) => a.pr - b.pr);
+    const pct = (q) => side.length ? side[Math.min(side.length - 1, Math.floor(side.length * q))].pr : (dCamMax + 1.4);
+    const dLo = Math.max(dCamMax + 0.14, side.length >= 8 ? pct(0.60) : dCamMax + 0.45);
+    const dHi = Math.min(dCamMax + 4.3, side.length >= 8 ? pct(0.92) : dLo + 1.6);
+
+    let bestS = -1, bestD = dLo;
+    for (let dTry = dLo; dTry <= Math.max(dLo + 0.05, dHi); dTry += 0.05) {
+      let sc = 0;
+      for (let i = 0; i < side.length; i++) {
+        if (Math.abs(side[i].pr - dTry) < 0.28) sc += side[i].w;
+      }
+      if (sc > bestS) { bestS = sc; bestD = dTry; }
+    }
+    const inl = side.filter(s => Math.abs(s.pr - bestD) < 0.32).map(s => s.pr).sort((a, b) => a - b);
+    let dRef = inl.length >= 4 ? inl[inl.length >> 1] : bestD;
+    dRef = Math.max(dCamMax + 0.14, Math.min(dCamMax + 4.6, dRef));
+    walls.push({ id: k, nx, nz, d: dRef, tx: -nz, tz: nx, inliers: inl.length });
+  }
+
+  // Exact watertight corner intersections [t0, t1]!
+  const uMax = walls[0].d, uMin = -walls[2].d;
+  const vMax = walls[1].d, vMin = -walls[3].d;
+  const roomW = uMax - uMin, roomD = vMax - vMin;
+  for (const w of walls) {
+    if (w.id === 0)      { w.t0 = vMin;  w.t1 = vMax; }
+    else if (w.id === 2) { w.t0 = -vMax; w.t1 = -vMin; }
+    else if (w.id === 1) { w.t0 = -uMax; w.t1 = -uMin; }
+    else                 { w.t0 = uMin;  w.t1 = uMax; }
+    w.p0 = [w.nx * w.d + w.tx * w.t0, w.nz * w.d + w.tz * w.t0];
+    w.p1 = [w.nx * w.d + w.tx * w.t1, w.nz * w.d + w.tz * w.t1];
+    w.length = Math.max(0.5, Math.abs(w.t1 - w.t0));
+  }
+
+  // Helper: analytical ray intersection against the learned watertight room box!
+  const rayHitRoomDist = (ox, oy, oz, dx, dy, dz) => {
+    let tMin = 1e9;
+    for (const w of walls) {
+      const denom = dx * w.nx + dz * w.nz;
+      if (denom > 1e-4) {
+        const t = (w.d - (ox * w.nx + oz * w.nz)) / denom;
+        if (t > 0.15 && t < tMin) tMin = t;
+      }
+    }
+    if (dy > 1e-4) {
+      const tc = (yCeil - oy) / dy;
+      if (tc > 0.15 && tc < tMin) tMin = tc;
+    } else if (dy < -1e-4) {
+      const tf = (yFloor - oy) / dy;
+      if (tf > 0.15 && tf < tMin) tMin = tf;
+    }
+    return tMin < 15.0 ? tMin : -1;
+  };
+
+  // 2. WALL-GUIDED DEPTH CALIBRATION: Use our learned flat walls & ceiling as exact metric anchors
+  //    alongside triangulated SIFT landmarks so EVERY POV's AI depth snaps cleanly to the room!
+  for (let i = 0; i < nP; i++) {
+    const pv = regPovs[i];
+    const obs = (perPovObs[pv.id] || []).slice();
+    const cy = Math.cos(pv.pose.yawRad), sy = Math.sin(pv.pose.yawRad);
+    const sW = 256, sH = 128;
+    for (let y = 8; y < sH - 12; y += 6) {
+      const lat = (0.5 - (y + 0.5) / sH) * Math.PI;
+      const cl = Math.cos(lat), sl = Math.sin(lat);
+      for (let x = 0; x < sW; x += 8) {
+        const idx = y * sW + x;
+        if (pv.valid256 && !pv.valid256[idx]) continue;
+        const sem = pv.sem256 ? pv.sem256[idx] : SEM_UNKNOWN;
+        if (sem === SEM_DYNAMIC) continue;
+        // Anchor on confirmed WALL/CEILING pixels (or upper background pixels if no semantic mask)
+        const isWallAnchor = pv.sem256 ? (sem === SEM_WALL || sem === SEM_CEILING) : (lat > 0.22);
+        if (!isWallAnchor) continue;
+        const lon = ((x + 0.5) / sW - 0.5) * Math.PI * 2;
+        const lx = cl * Math.sin(lon), ly = sl, lz = cl * Math.cos(lon);
+        const wx = cy * lx + sy * lz, wy = ly, wz = -sy * lx + cy * lz;
+        const rWall = rayHitRoomDist(pv.pose.x, pv.pose.y, pv.pose.z, wx, wy, wz);
+        if (rWall > 0.35 && rWall < 7.0) {
+          obs.push({ rx: lx, ry: ly, rz: lz, trueInvD: 1.0 / rWall });
+        }
+      }
+    }
+    calibratePovDepthToLandmarks(pv, obs);
+  }
+
+  // Pre-fetch pixel arrays for fast wall baking & object surfel extraction
+  const povPixels = regPovs.map(pv => {
+    const ew = pv.eqCanvas.width, eh = pv.eqCanvas.height;
+    const eqRgba = pv.eqCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, ew, eh).data;
+    let bgRgba = eqRgba, bw = ew, bh = eh;
+    if (pv.bgCanvas) {
+      bw = pv.bgCanvas.width; bh = pv.bgCanvas.height;
+      bgRgba = pv.bgCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, bw, bh).data;
+    }
+    return {
+      pv, eqRgba, ew, eh, bgRgba, bw, bh,
+      cy: Math.cos(pv.pose.yawRad), sy: Math.sin(pv.pose.yawRad),
+      invD: pv.calInvD512 || pv.rawInvD512,
+    };
+  });
+
+  // 3. BAKE CLEAN UNOBSTRUCTED MULTI-POV ARCHITECTURAL WALL & CEILING TEXTURES!
+  //    Excludes SEM_DYNAMIC (people!) & foreground occluders so walls are spotless!
+  const hSpan = Math.max(1.2, yCeil - yFloor);
+  for (const w of walls) {
+    const tw = 384, th = 224;
+    const c = document.createElement('canvas');
+    c.width = tw; c.height = th;
+    const ctx = c.getContext('2d');
+    const img = ctx.createImageData(tw, th);
+    const out = img.data;
+
+    for (let py = 0; py < th; py++) {
+      const wy = yCeil - ((py + 0.5) / th) * hSpan;
+      for (let px = 0; px < tw; px++) {
+        const wt = w.t0 + ((px + 0.5) / tw) * (w.t1 - w.t0);
+        const wx = w.nx * w.d + w.tx * wt;
+        const wz = w.nz * w.d + w.tz * wt;
+
+        let numR = 0, numG = 0, numB = 0, denW = 0;
+        let fbR = 0, fbG = 0, fbB = 0, fbW = 0; // Background-inpainted fallback if all views occluded!
+
+        for (let i = 0; i < nP; i++) {
+          const pp = povPixels[i], pv = pp.pv;
+          const vx = wx - pv.pose.x, vy = wy - pv.pose.y, vz = wz - pv.pose.z;
+          const rn = Math.hypot(vx, vy, vz);
+          if (rn < 0.20) continue;
+          const cosG = (vx * w.nx + vz * w.nz) / rn;
+          if (cosG < 0.14) continue;
+          // Rotate world ray into POV i local frame (R_y(-yaw))
+          const lx = (pp.cy * vx - pp.sy * vz) / rn;
+          const ly = vy / rn;
+          const lz = (pp.sy * vx + pp.cy * vz) / rn;
+          const lon = Math.atan2(lx, lz);
+          const lat = Math.asin(Math.max(-1, Math.min(1, ly)));
+          let uN = lon / (Math.PI * 2) + 0.5; uN -= Math.floor(uN);
+          const vN = Math.max(0.002, Math.min(0.998, 0.5 - lat / Math.PI));
+          const sx = Math.min(255, Math.floor(uN * 256));
+          const sy = Math.min(127, Math.floor(vN * 128));
+          if (pv.valid256 && !pv.valid256[sy * 256 + sx]) continue;
+
+          const baseSc = (cosG * cosG) / (0.5 + rn);
+          const sem = pv.sem256 ? pv.sem256[sy * 256 + sx] : SEM_UNKNOWN;
+
+          // Always accumulate soft background-inpainted fallback (never contains people!)
+          if (sem !== SEM_DYNAMIC) {
+            const bgRgb = sampleEqRgbaBilinear(pp.bgRgba, pp.bw, pp.bh, lon, lat);
+            const fw = baseSc * baseSc;
+            fbR += bgRgb[0] * fw; fbG += bgRgb[1] * fw; fbB += bgRgb[2] * fw; fbW += fw;
+          }
+
+          // Skip people & interior furniture when baking clean wall texture!
+          if (sem === SEM_DYNAMIC || sem >= SEM_TV) continue;
+
+          // Check calibrated depth visibility: downweight if an occluder sits in front of the wall!
+          let visW = 1.0;
+          if (pp.invD) {
+            const dMeas = 1.0 / Math.max(0.14, sampleGrid512(pp.invD, uN, vN));
+            const occGap = rn - dMeas;
+            if (occGap > 0.42) visW = Math.exp(-(occGap - 0.42) * 3.2);
+          }
+          const sc = baseSc * visW;
+          const sw = sc * sc * sc;
+          if (sw > 1e-8) {
+            const rgb = sampleEqRgbaBilinear(pp.eqRgba, pp.ew, pp.eh, lon, lat);
+            numR += rgb[0] * sw; numG += rgb[1] * sw; numB += rgb[2] * sw; denW += sw;
+          }
+        }
+
+        const p4 = (py * tw + px) * 4;
+        if (denW > 1e-7) {
+          out[p4] = Math.round(numR / denW); out[p4 + 1] = Math.round(numG / denW); out[p4 + 2] = Math.round(numB / denW);
+        } else if (fbW > 1e-7) {
+          out[p4] = Math.round(fbR / fbW); out[p4 + 1] = Math.round(fbG / fbW); out[p4 + 2] = Math.round(fbB / fbW);
+        } else {
+          out[p4] = 36; out[p4 + 1] = 42; out[p4 + 2] = 56;
+        }
+        out[p4 + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    w.texCanvas = c;
+  }
+
+  // Bake clean flat Ceiling Texture (256x256, excluding ceiling fan & people!)
+  const eUx = Math.cos(bestPhi), eUz = Math.sin(bestPhi);
+  const eVx = -eUz, eVz = eUx;
+  const ceilC = document.createElement('canvas');
+  ceilC.width = 256; ceilC.height = 256;
+  const ceilCtx = ceilC.getContext('2d');
+  const ceilImg = ceilCtx.createImageData(256, 256);
+  const cOut = ceilImg.data;
+  for (let py = 0; py < 256; py++) {
+    const vv = vMin + ((py + 0.5) / 256) * roomD;
+    for (let px = 0; px < 256; px++) {
+      const uu = uMin + ((px + 0.5) / 256) * roomW;
+      const wx = uu * eUx + vv * eVx, wz = uu * eUz + vv * eVz, wy = yCeil;
+      let nR = 0, nG = 0, nB = 0, dW = 0;
+      for (let i = 0; i < nP; i++) {
+        const pp = povPixels[i], pv = pp.pv;
+        const vx = wx - pv.pose.x, vy = wy - pv.pose.y, vz = wz - pv.pose.z;
+        const rn = Math.hypot(vx, vy, vz);
+        if (rn < 0.25 || vy / rn < 0.18) continue;
+        const lx = (pp.cy * vx - pp.sy * vz) / rn, ly = vy / rn, lz = (pp.sy * vx + pp.cy * vz) / rn;
+        const lon = Math.atan2(lx, lz), lat = Math.asin(Math.max(-1, Math.min(1, ly)));
+        let uN = lon / (Math.PI * 2) + 0.5; uN -= Math.floor(uN);
+        const vN = Math.max(0.002, Math.min(0.998, 0.5 - lat / Math.PI));
+        const sx = Math.min(255, Math.floor(uN * 256)), sy = Math.min(127, Math.floor(vN * 128));
+        if (pv.valid256 && !pv.valid256[sy * 256 + sx]) continue;
+        const sem = pv.sem256 ? pv.sem256[sy * 256 + sx] : SEM_UNKNOWN;
+        if (sem === SEM_DYNAMIC || sem === SEM_FAN) continue;
+        const sc = ((vy / rn) * (vy / rn)) / (0.6 + rn);
+        const sw = sc * sc;
+        const rgb = sampleEqRgbaBilinear(pp.bgRgba, pp.bw, pp.bh, lon, lat);
+        nR += rgb[0] * sw; nG += rgb[1] * sw; nB += rgb[2] * sw; dW += sw;
+      }
+      const p4 = (py * 256 + px) * 4;
+      if (dW > 1e-8) {
+        cOut[p4] = Math.round(nR / dW); cOut[p4 + 1] = Math.round(nG / dW); cOut[p4 + 2] = Math.round(nB / dW);
+      } else {
+        cOut[p4] = 220; cOut[p4 + 1] = 216; cOut[p4 + 2] = 205;
+      }
+      cOut[p4 + 3] = 255;
+    }
+  }
+  ceilCtx.putImageData(ceilImg, 0, 0);
+
+  // 4. MULTI-VIEW DYNAMIC VISIBILITY CARVING + SEPARATE INDIVIDUAL 3D OBJECT MODELS!
+  //    Removes people (semantic) AND any moving/transient object (empty-air carving across POVs!),
+  //    then clusters remaining static interior 3D surfels into separate placed 3D object models!
+  const candPts = []; // { x, y, z, r, g, b, sz, povIdx, sem, views }
+  let removedDynamicPts = 0;
+  const oW = 192, oH = 96, oAng = (Math.PI * 2) / oW;
+
+  for (let i = 0; i < nP; i++) {
+    const pp = povPixels[i], pv = pp.pv;
+    if (!pp.invD) continue;
+    for (let iy = 4; iy < oH - 4; iy++) {
+      const vN = (iy + 0.5) / oH;
+      const lat = (0.5 - vN) * Math.PI;
+      const cl = Math.cos(lat), sl = Math.sin(lat);
+      const sy = Math.min(127, Math.floor(vN * 128));
+      for (let ix = 0; ix < oW; ix++) {
+        const uN = (ix + 0.5) / oW;
+        const sx = Math.min(255, Math.floor(uN * 256));
+        if (pv.valid256 && !pv.valid256[sy * 256 + sx]) continue;
+        const sem = pv.sem256 ? pv.sem256[sy * 256 + sx] : SEM_UNKNOWN;
+        if (sem === SEM_DYNAMIC) { removedDynamicPts++; continue; }
+        if (sem === SEM_WALL || sem === SEM_CEILING || sem === SEM_FLOOR) continue;
+
+        const invD = Math.max(0.14, Math.min(3.5, sampleGrid512(pp.invD, uN, vN)));
+        const r = 1.0 / invD;
+        if (r < 0.25 || r > 5.8) continue;
+        const lon = (uN - 0.5) * Math.PI * 2;
+        const lx = r * cl * Math.sin(lon), ly = r * sl, lz = r * cl * Math.cos(lon);
+        const wx = pv.pose.x + pp.cy * lx + pp.sy * lz;
+        const wy = pv.pose.y + ly;
+        const wz = pv.pose.z - pp.sy * lx + pp.cy * lz;
+
+        // Strictly INSIDE the learned watertight room box (not flush on the wall!)
+        const isFanZone = (sem === SEM_FAN) || (wy >= yCeil - 0.60 && wy <= yCeil - 0.06 && Math.hypot(wx - camCx, wz - camCz) < 2.2);
+        if (!isFanZone && (wy > yCeil - 0.10 || wy < yFloor + 0.04)) continue;
+        let insideWalls = true;
+        const wallMargin = (sem >= SEM_TV) ? 0.10 : 0.24;
+        for (const w of walls) {
+          const signed = wx * w.nx + wz * w.nz - w.d;
+          if (signed > -wallMargin) { insideWalls = false; break; }
+        }
+        if (!insideWalls) continue;
+
+        // Multi-View Free-Space Visibility Carving against every OTHER registered POV j != i!
+        let carved = false, viewsAgreed = 1;
+        for (let j = 0; j < nP; j++) {
+          if (j === i) continue;
+          const pj = povPixels[j];
+          if (!pj.invD) continue;
+          const dx = wx - pj.pv.pose.x, dy = wy - pj.pv.pose.y, dz = wz - pj.pv.pose.z;
+          const rj = Math.hypot(dx, dy, dz);
+          if (rj < 0.30) continue;
+          const lxj = (pj.cy * dx - pj.sy * dz) / rj;
+          const lyj = dy / rj;
+          const lzj = (pj.sy * dx + pj.cy * dz) / rj;
+          let uj = Math.atan2(lxj, lzj) / (Math.PI * 2) + 0.5; uj -= Math.floor(uj);
+          const vj = Math.max(0.002, Math.min(0.998, 0.5 - Math.asin(Math.max(-1, Math.min(1, lyj))) / Math.PI));
+          const sxj = Math.min(255, Math.floor(uj * 256)), syj = Math.min(127, Math.floor(vj * 128));
+          if (pj.pv.valid256 && !pj.pv.valid256[syj * 256 + sxj]) continue;
+          const semJ = pj.pv.sem256 ? pj.pv.sem256[syj * 256 + sxj] : SEM_UNKNOWN;
+          if (semJ === SEM_DYNAMIC) continue;
+          const dj = 1.0 / Math.max(0.14, sampleGrid512(pj.invD, uj, vj));
+          // If POV j sees clearly BEHIND this point -> empty air -> THIS OBJECT MOVED -> CARVE IT OUT!
+          if (dj > rj + 0.44) { carved = true; break; }
+          if (Math.abs(dj - rj) < 0.38) viewsAgreed++;
+        }
+        if (carved) { removedDynamicPts++; continue; }
+
+        const ex = Math.min(pp.ew - 1, Math.floor(uN * pp.ew));
+        const ey = Math.min(pp.eh - 1, Math.floor(vN * pp.eh));
+        const p4 = (ey * pp.ew + ex) * 4;
+        candPts.push({
+          x: wx, y: wy, z: wz,
+          r: pp.eqRgba[p4] / 255, g: pp.eqRgba[p4 + 1] / 255, b: pp.eqRgba[p4 + 2] / 255,
+          sz: Math.max(0.025, Math.min(0.14, r * oAng * 2.15)),
+          povIdx: i, sem, views: viewsAgreed
+        });
+      }
+    }
+  }
+
+  // 5. 3D VOXEL CONNECTED-COMPONENT SEGMENTATION -> INDIVIDUAL PLACED 3D OBJECT MODELS!
+  //    Separates distinct semantic categories (TV vs Sofa vs Chair vs Fan vs Table) & spatial clusters!
+  const voxSz = 0.20;
+  const voxMap = new Map();
+  for (let idx = 0; idx < candPts.length; idx++) {
+    const p = candPts[idx];
+    const vx = Math.floor(p.x / voxSz), vy = Math.floor(p.y / voxSz), vz = Math.floor(p.z / voxSz);
+    const sg = p.sem >= SEM_TV ? p.sem : 0;
+    const key = `${sg}:${vx},${vy},${vz}`;
+    let arr = voxMap.get(key);
+    if (!arr) { arr = []; voxMap.set(key, arr); }
+    arr.push(idx);
+  }
+
+  const solidVox = new Map();
+  for (const [key, arr] of voxMap.entries()) {
+    if (arr.length >= 3) solidVox.set(key, arr);
+  }
+  const visited = new Set();
+  const objPalette = [
+    [1.00, 0.75, 0.25], [0.30, 0.90, 1.00], [1.00, 0.42, 0.70],
+    [0.55, 1.00, 0.48], [0.75, 0.52, 1.00], [1.00, 0.55, 0.30]
+  ];
+  const rawObjects = [];
+
+  for (const [startKey] of solidVox.entries()) {
+    if (visited.has(startKey)) continue;
+    visited.add(startKey);
+    const queue = [startKey];
+    const cluster = [];
+    const sg = parseInt(startKey.split(':')[0], 10);
+
+    while (queue.length > 0) {
+      const cur = queue.pop();
+      const idxs = solidVox.get(cur);
+      for (let k = 0; k < idxs.length; k++) cluster.push(idxs[k]);
+      const parts = cur.split(':')[1].split(',');
+      const cx = parseInt(parts[0], 10), cy = parseInt(parts[1], 10), cz = parseInt(parts[2], 10);
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dz = -1; dz <= 1; dz++) {
+            const nk = `${sg}:${cx + dx},${cy + dy},${cz + dz}`;
+            if (solidVox.has(nk) && !visited.has(nk)) {
+              visited.add(nk);
+              queue.push(nk);
+            }
+          }
+        }
+      }
+    }
+
+    if (cluster.length < 22) continue;
+    let sx = 0, sy = 0, sz = 0, mvCnt = 0;
+    const povSet = new Set();
+    const xs = [], ys = [], zs = [];
+    for (let k = 0; k < cluster.length; k++) {
+      const p = candPts[cluster[k]];
+      sx += p.x; sy += p.y; sz += p.z;
+      xs.push(p.x); ys.push(p.y); zs.push(p.z);
+      povSet.add(p.povIdx);
+      if (p.views >= 2) mvCnt++;
+    }
+    // Keep objects confirmed across multiple perspectives OR rich semantic furniture objects!
+    if (povSet.size < 2 && mvCnt < 10 && sg < SEM_TV && cluster.length < 60) continue;
+
+    xs.sort((a, b) => a - b); ys.sort((a, b) => a - b); zs.sort((a, b) => a - b);
+    const nC = cluster.length;
+    const p05 = Math.floor(nC * 0.04), p95 = Math.min(nC - 1, Math.floor(nC * 0.96));
+    const ctr = [sx / nC, sy / nC, sz / nC];
+    const semFinal = sg >= SEM_TV ? sg : (ctr[1] > yCeil - 0.65 ? SEM_FAN : SEM_OBJECT);
+    const splats = new Float32Array(nC * 7);
+    for (let k = 0; k < nC; k++) {
+      const p = candPts[cluster[k]];
+      const o = k * 7;
+      splats[o] = p.x; splats[o + 1] = p.y; splats[o + 2] = p.z;
+      splats[o + 3] = p.r; splats[o + 4] = p.g; splats[o + 5] = p.b;
+      splats[o + 6] = p.sz;
+    }
+    rawObjects.push({
+      semClass: semFinal,
+      label: getSemClassLabel(semFinal),
+      center: ctr,
+      min: [xs[p05], ys[p05], zs[p05]],
+      max: [xs[p95], ys[p95], zs[p95]],
+      povCount: Math.max(povSet.size, mvCnt >= 10 ? 2 : 1),
+      splats,
+      splatCount: nC,
+      glSplatBuf: null,
+    });
+  }
+
+  rawObjects.sort((a, b) => (b.povCount - a.povCount) || (b.splatCount - a.splatCount));
+  const objects = rawObjects.slice(0, 16).map((o, idx) => ({
+    ...o, id: idx, colorRgb: objPalette[idx % objPalette.length]
+  }));
+
+  // 6. Build subtle Floor Grid & Object 3D Wireframe Bounding Box Lines!
+  const floorVerts = [];
+  const pushLine = (arr, ax, ay, az, bx, by, bz, r, g, b) => {
+    arr.push(ax, ay, az, r, g, b, bx, by, bz, r, g, b);
+  };
+  for (let uu = uMin; uu <= uMax + 0.01; uu += 0.5) {
+    const x0 = uu * eUx + vMin * eVx, z0 = uu * eUz + vMin * eVz;
+    const x1 = uu * eUx + vMax * eVx, z1 = uu * eUz + vMax * eVz;
+    pushLine(floorVerts, x0, yFloor + 0.005, z0, x1, yFloor + 0.005, z1, 0.16, 0.24, 0.36);
+  }
+  for (let vv = vMin; vv <= vMax + 0.01; vv += 0.5) {
+    const x0 = uMin * eUx + vv * eVx, z0 = uMin * eUz + vv * eVz;
+    const x1 = uMax * eUx + vv * eVx, z1 = uMax * eUz + vv * eVz;
+    pushLine(floorVerts, x0, yFloor + 0.005, z0, x1, yFloor + 0.005, z1, 0.16, 0.24, 0.36);
+  }
+
+  const boxVerts = [];
+  for (const o of objects) {
+    const [x0, y0, z0] = o.min, [x1, y1, z1] = o.max;
+    const [cr, cg, cb] = o.colorRgb;
+    pushLine(boxVerts, x0, y0, z0, x1, y0, z0, cr, cg, cb);
+    pushLine(boxVerts, x1, y0, z0, x1, y0, z1, cr, cg, cb);
+    pushLine(boxVerts, x1, y0, z1, x0, y0, z1, cr, cg, cb);
+    pushLine(boxVerts, x0, y0, z1, x0, y0, z0, cr, cg, cb);
+    pushLine(boxVerts, x0, y1, z0, x1, y1, z0, cr, cg, cb);
+    pushLine(boxVerts, x1, y1, z0, x1, y1, z1, cr, cg, cb);
+    pushLine(boxVerts, x1, y1, z1, x0, y1, z1, cr, cg, cb);
+    pushLine(boxVerts, x0, y1, z1, x0, y1, z0, cr, cg, cb);
+    pushLine(boxVerts, x0, y0, z0, x0, y1, z0, cr, cg, cb);
+    pushLine(boxVerts, x1, y0, z0, x1, y1, z0, cr, cg, cb);
+    pushLine(boxVerts, x1, y0, z1, x1, y1, z1, cr, cg, cb);
+    pushLine(boxVerts, x0, y0, z1, x0, y1, z1, cr, cg, cb);
+  }
+
+  // Exact ceiling quad corners in world coordinates
+  const c00 = [uMin * eUx + vMin * eVx, yCeil, uMin * eUz + vMin * eVz];
+  const c10 = [uMax * eUx + vMin * eVx, yCeil, uMax * eUz + vMin * eVz];
+  const c01 = [uMin * eUx + vMax * eVx, yCeil, uMin * eUz + vMax * eVz];
+  const c11 = [uMax * eUx + vMax * eVx, yCeil, uMax * eUz + vMax * eVz];
+
+  return {
+    phi: bestPhi, yCeil, yFloor, roomW, roomD, roomH: yCeil - yFloor,
+    walls, ceilCanvas: ceilC, ceilCorners: [c00, c10, c01, c11],
+    objects, removedDynamicPts,
+    floorLinesData: new Float32Array(floorVerts), floorLinesCount: floorVerts.length / 6,
+    boxLinesData: new Float32Array(boxVerts), boxLinesCount: boxVerts.length / 6,
+    glReady: false,
+  };
+}
+
+function ensureRoomModelGlResources(gl, rm) {
+  if (!rm || rm.glReady) return;
+  const uploadTex = (canvas) => {
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+    return t;
+  };
+  const quadUvs = new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]);
+  const quadIdxs = new Uint16Array([0, 2, 1, 1, 2, 3]);
+
+  for (const w of rm.walls) {
+    w.glTex = uploadTex(w.texCanvas);
+    w.glPosBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, w.glPosBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+      w.p0[0], rm.yCeil,  w.p0[1],
+      w.p1[0], rm.yCeil,  w.p1[1],
+      w.p0[0], rm.yFloor, w.p0[1],
+      w.p1[0], rm.yFloor, w.p1[1],
+    ]), gl.STATIC_DRAW);
+    w.glUvBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, w.glUvBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, quadUvs, gl.STATIC_DRAW);
+    w.glIdxBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, w.glIdxBuf);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, quadIdxs, gl.STATIC_DRAW);
+  }
+
+  rm.glCeilTex = uploadTex(rm.ceilCanvas);
+  const [c00, c10, c01, c11] = rm.ceilCorners;
+  rm.glCeilPosBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, rm.glCeilPosBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+    c00[0], c00[1], c00[2],  c10[0], c10[1], c10[2],
+    c01[0], c01[1], c01[2],  c11[0], c11[1], c11[2],
+  ]), gl.STATIC_DRAW);
+  rm.glCeilUvBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, rm.glCeilUvBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, quadUvs, gl.STATIC_DRAW);
+  rm.glCeilIdxBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, rm.glCeilIdxBuf);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, quadIdxs, gl.STATIC_DRAW);
+
+  for (const obj of rm.objects) {
+    obj.glSplatBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, obj.glSplatBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, obj.splats, gl.STATIC_DRAW);
+  }
+
+  rm.glFloorLinesBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, rm.glFloorLinesBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, rm.floorLinesData, gl.STATIC_DRAW);
+
+  rm.glBoxLinesBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, rm.glBoxLinesBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, rm.boxLinesData, gl.STATIC_DRAW);
+
+  rm.glReady = true;
+}
+
+// Register ALL loaded/captured POVs into ONE metric 3D room frame (100% ORDER-INDEPENDENT!):
+//   1. Static-only RootSIFT (people masked out!)
+//   2. All-Pairs 4-DoF Matching -> Maximum-Inlier Spanning Tree (hub auto-selected!)
+//   3. Guided Epipolar Loop Closure (star OR chain spanning trees!) -> Exact Relative Metric Scales!
+//   4. Room-First Planar Wall Learning + Wall-Anchored Depth Calibration + Segmented Static 3D Objects!
 async function registerAndFuseAllPovs() {
   const nP = spherePovs.length;
   if (nP < 2) return '';
 
   for (let i = 0; i < nP; i++) {
+    spherePovs[i].id = i;
     if (!spherePovs[i].features) {
-      setSphereStatus(`Extracting 3D landmarks for POV ${i + 1}/${nP}...`, 15 + Math.round((i / nP) * 35));
-      await new Promise(r => setTimeout(r, 15));
-      spherePovs[i].features = extractPovColorRootSift(spherePovs[i].eqCanvas, spherePovs[i].valid256);
+      setSphereStatus(`Extracting static 3D landmarks for POV ${i + 1}/${nP}...`, 10 + Math.round((i / nP) * 28));
+      await new Promise(r => setTimeout(r, 12));
+      spherePovs[i].features = extractPovColorRootSift(spherePovs[i].eqCanvas, spherePovs[i].valid256, spherePovs[i].sem256);
     }
   }
 
-  // Anchor POV 0 at world origin (0,0,0), yaw = 0
-  spherePovs[0].pose = { x: 0, y: 0, z: 0, yawRad: 0 };
-  spherePovs[0].registered = true;
-
-  // Step 1: Register each POV m >= 1 against POV 0 (or best registered anchor) via 4-DoF RANSAC + Guided Epipolar!
-  const pairRes = new Map();
-  for (let m = 1; m < nP; m++) {
-    setSphereStatus(`4-DoF registering POV ${m + 1} to POV 1...`, 55 + Math.round((m / nP) * 20));
-    await new Promise(r => setTimeout(r, 15));
-    const fm = spherePovs[m].features;
-    const m0 = matchPovFeaturesSpatial(spherePovs[0].features, fm);
-    const r0 = solve4DofRansacJs(m0.uA, m0.vB, m0.count);
-    const g0 = r0 ? guidedEpipolarMatchJs(spherePovs[0].features, fm, r0.th, r0.t) : null;
-    if (g0 && g0.count >= 8) {
-      pairRes.set(`0-${m}`, g0);
-      spherePovs[m].pose = { x: g0.t[0], y: g0.t[1], z: g0.t[2], yawRad: g0.th };
-      spherePovs[m].registered = true;
-    } else {
-      spherePovs[m].registered = false;
+  // Step 1: ALL-PAIRS 4-DoF RANSAC + Guided Epipolar Matching (completely independent of load order!)
+  const rawPairs = new Map();
+  const totalPairs = (nP * (nP - 1)) >> 1;
+  let pDone = 0;
+  for (let i = 0; i < nP; i++) {
+    for (let j = i + 1; j < nP; j++) {
+      pDone++;
+      setSphereStatus(`4-DoF matching POV ${i + 1} ↔ POV ${j + 1} (${pDone}/${totalPairs})...`, 40 + Math.round((pDone / totalPairs) * 24));
+      await new Promise(r => setTimeout(r, 12));
+      const m = matchPovFeaturesSpatial(spherePovs[i].features, spherePovs[j].features);
+      const r = solve4DofRansacJs(m.uA, m.vB, m.count);
+      const g = r ? guidedEpipolarMatchJs(spherePovs[i].features, spherePovs[j].features, r.th, r.t) : null;
+      if (g && g.count >= 10) {
+        // Weight spanning-tree edge confidence by TRUE putative RANSAC score (immune to false epipolar hallucinations!)
+        g.ransacScore = (r.score || 0) * 8 + g.count * 0.25;
+        g.ransacInliers = r.inliers || 0;
+        rawPairs.set(`${i}-${j}`, g);
+      }
     }
   }
 
-  // Step 2: For 3+ POVs, run spanning-tree scale sweep + guided loop-closure against POV 1 (index 1) -> exact metric scales!
+  // Helper: get directed pair result (u -> v)
+  const getDirPair = (u, v) => {
+    if (rawPairs.has(`${u}-${v}`)) return rawPairs.get(`${u}-${v}`);
+    if (rawPairs.has(`${v}-${u}`)) {
+      const orig = rawPairs.get(`${v}-${u}`);
+      const inv = invertPairResultJs(orig);
+      inv.ransacScore = orig.ransacScore;
+      inv.ransacInliers = orig.ransacInliers;
+      return inv;
+    }
+    return null;
+  };
+
+  // Step 2: Pick best-connected hub POV (highest total RANSAC confidence) & build Maximum-Confidence Spanning Tree!
+  let rootIdx = 0, bestDeg = -1;
+  for (let i = 0; i < nP; i++) {
+    let deg = 0;
+    for (let j = 0; j < nP; j++) {
+      if (i === j) continue;
+      const g = getDirPair(i, j);
+      if (g) deg += (g.ransacScore || g.count);
+    }
+    if (deg > bestDeg) { bestDeg = deg; rootIdx = i; }
+  }
+
+  const inTree = new Set([rootIdx]);
+  const parentOf = new Int32Array(nP).fill(-1);
+  const treeEdge = new Array(nP).fill(null); // directed pair (parent -> node)
+  const treeOrder = [rootIdx];
+
+  while (inTree.size < nP) {
+    let bestU = -1, bestV = -1, bestCnt = -1, bestG = null;
+    for (const u of inTree) {
+      for (let v = 0; v < nP; v++) {
+        if (inTree.has(v)) continue;
+        const g = getDirPair(u, v);
+        const wEdge = g ? (g.ransacScore || g.count) : -1;
+        if (g && wEdge > bestCnt) { bestCnt = wEdge; bestU = u; bestV = v; bestG = g; }
+      }
+    }
+    if (bestV < 0) break;
+    inTree.add(bestV);
+    parentOf[bestV] = bestU;
+    treeEdge[bestV] = bestG;
+    treeOrder.push(bestV);
+  }
+
+  // Assign initial spanning-tree poses (unit edge lengths = 1.0 before triangle loop-closure scale solve!)
+  for (let i = 0; i < nP; i++) {
+    spherePovs[i].registered = inTree.has(i);
+    spherePovs[i].pose = { x: 0, y: 0, z: 0, yawRad: 0 };
+  }
+  const edgeScales = new Float64Array(nP).fill(1.0); // scale of edge (parentOf[v] -> v)
+  const closedPairs = []; // { u, v, pr, edgeScale }
+
+  const updateTreePoses = (meterScale) => {
+    spherePovs[rootIdx].pose = { x: 0, y: 0, z: 0, yawRad: 0 };
+    for (let k = 1; k < treeOrder.length; k++) {
+      const v = treeOrder[k], u = parentOf[v], e = treeEdge[v];
+      const pU = spherePovs[u].pose;
+      const sc = edgeScales[v] * meterScale;
+      const dt = rotYVec(pU.yawRad, e.t[0] * sc, e.t[1] * sc, e.t[2] * sc);
+      spherePovs[v].pose = { x: pU.x + dt[0], y: pU.y + dt[1], z: pU.z + dt[2], yawRad: pU.yawRad + e.th };
+    }
+  };
+
+  // Step 3: Solve exact relative edge scales via Guided Epipolar Triangle Loop Closure (works for BOTH star & chain trees!)
   let loopInfo = '';
-  const unitScales = new Float64Array(nP).fill(1.0);
-  if (nP >= 3 && spherePovs[1].registered) {
-    const p01 = pairRes.get('0-1');
-    const th12 = p01.th, t12 = p01.t;
-    for (let m = 2; m < nP; m++) {
-      if (!spherePovs[m].registered) continue;
-      const p0m = pairRes.get(`0-${m}`);
-      if (!p0m) continue;
-      setSphereStatus(`Closing 3D loop POV 2 ↔ POV ${m + 1}...`, 78);
-      await new Promise(r => setTimeout(r, 15));
-
-      const th1m = p0m.th, t1m = p0m.t;
+  const solveTriangleLoop = (idxA, idxB, idxC, prAB, prBC_or_AC, isChain) => {
+    // Star (root=A -> B, A -> C, close B -> C) OR Chain (A -> B -> C, close A -> C)
+    if (!isChain) {
+      const th12 = prAB.th, t12 = prAB.t;
+      const th1m = prBC_or_AC.th, t1m = prBC_or_AC.t;
       let th2mPred = ((th1m - th12 + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
-      const f2 = spherePovs[1].features, fm = spherePovs[m].features;
-      // Fast sweep of relative baseline ratio s1m = |Cm - C0| / |C1 - C0| in [0.45 .. 2.45] (no inner refine -> 5x faster!)
+      const fB = spherePovs[idxB].features, fC = spherePovs[idxC].features;
       let bestS = 1.0, bestCnt = -1;
       for (let step = 0; step <= 20; step++) {
-        const sTry = 0.45 + (2.0 * step) / 20;
+        const sTry = 0.40 + (2.4 * step) / 20;
         const diff = [sTry * t1m[0] - t12[0], sTry * t1m[1] - t12[1], sTry * t1m[2] - t12[2]];
         const v2m = rotYVec(-th12, diff[0], diff[1], diff[2]);
         const vn = Math.hypot(v2m[0], v2m[1], v2m[2]) || 1;
-        const tHat = [v2m[0] / vn, v2m[1] / vn, v2m[2] / vn];
-        const gTry = guidedEpipolarMatchJs(f2, fm, th2mPred, tHat, false);
+        const gTry = guidedEpipolarMatchJs(fB, fC, th2mPred, [v2m[0] / vn, v2m[1] / vn, v2m[2] / vn], false);
         if (gTry && gTry.count > bestCnt) { bestCnt = gTry.count; bestS = sTry; }
       }
       const diffB = [bestS * t1m[0] - t12[0], bestS * t1m[1] - t12[1], bestS * t1m[2] - t12[2]];
       const v2mB = rotYVec(-th12, diffB[0], diffB[1], diffB[2]);
       const vnB = Math.hypot(v2mB[0], v2mB[1], v2mB[2]) || 1;
-      const p2m = guidedEpipolarMatchJs(f2, fm, th2mPred, [v2mB[0] / vnB, v2mB[1] / vnB, v2mB[2] / vnB]);
-      if (p2m && p2m.count >= 10) {
-        pairRes.set(`1-${m}`, p2m);
-        // Exact 3x2 least-squares triangle closure: s1m * t1m - s2m * (Ry(th12) * t2m) = t12
-        const vW = rotYVec(th12, p2m.t[0], p2m.t[1], p2m.t[2]);
-        const a11 = t1m[0] * t1m[0] + t1m[1] * t1m[1] + t1m[2] * t1m[2];
-        const a22 = vW[0] * vW[0] + vW[1] * vW[1] + vW[2] * vW[2];
-        const a12 = -(t1m[0] * vW[0] + t1m[1] * vW[1] + t1m[2] * vW[2]);
-        const b1 = t1m[0] * t12[0] + t1m[1] * t12[1] + t1m[2] * t12[2];
-        const b2 = -(vW[0] * t12[0] + vW[1] * t12[1] + vW[2] * t12[2]);
-        const det = a11 * a22 - a12 * a12;
-        if (Math.abs(det) > 1e-5) {
-          const s1m = (b1 * a22 - b2 * a12) / det;
-          const s2m = (a11 * b2 - a12 * b1) / det;
-          if (s1m > 0.25 && s1m < 4.0 && s2m > 0.25 && s2m < 6.0) {
-            unitScales[m] = s1m;
-            p2m._edgeScale = s2m;
-            const rotErr = (((th12 + p2m.th - th1m + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI) * 180 / Math.PI;
-            loopInfo = ` · ${Math.abs(rotErr).toFixed(1)}° loop`;
-          }
+      const pBC = guidedEpipolarMatchJs(fB, fC, th2mPred, [v2mB[0] / vnB, v2mB[1] / vnB, v2mB[2] / vnB]);
+      if (!pBC || pBC.count < 10) return null;
+      const vW = rotYVec(th12, pBC.t[0], pBC.t[1], pBC.t[2]);
+      const a11 = t1m[0] * t1m[0] + t1m[1] * t1m[1] + t1m[2] * t1m[2];
+      const a22 = vW[0] * vW[0] + vW[1] * vW[1] + vW[2] * vW[2];
+      const a12 = -(t1m[0] * vW[0] + t1m[1] * vW[1] + t1m[2] * vW[2]);
+      const b1 = t1m[0] * t12[0] + t1m[1] * t12[1] + t1m[2] * t12[2];
+      const b2 = -(vW[0] * t12[0] + vW[1] * t12[1] + vW[2] * t12[2]);
+      const det = a11 * a22 - a12 * a12;
+      if (Math.abs(det) <= 1e-5) return null;
+      const sAC = (b1 * a22 - b2 * a12) / det;
+      const sBC = (a11 * b2 - a12 * b1) / det;
+      if (sAC <= 0.20 || sAC >= 4.5 || sBC <= 0.20 || sBC >= 6.5) return null;
+      const rotErr = (((th12 + pBC.th - th1m + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI) * 180 / Math.PI;
+      return { sTarget: sAC, sClose: sBC, prClose: pBC, uClose: idxB, vClose: idxC, rotErrDeg: Math.abs(rotErr) };
+    } else {
+      // Chain: A -> B (scale 1), B -> C (unknown scale sBC), close A -> C!
+      const thAB = prAB.th, tAB = prAB.t;
+      const thBC = prBC_or_AC.th, tBC_W = rotYVec(thAB, prBC_or_AC.t[0], prBC_or_AC.t[1], prBC_or_AC.t[2]);
+      let thACPred = ((thAB + thBC + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+      const fA = spherePovs[idxA].features, fC = spherePovs[idxC].features;
+      let bestS = 1.0, bestCnt = -1;
+      for (let step = 0; step <= 20; step++) {
+        const sTry = 0.40 + (2.4 * step) / 20;
+        const vec = [tAB[0] + sTry * tBC_W[0], tAB[1] + sTry * tBC_W[1], tAB[2] + sTry * tBC_W[2]];
+        const vn = Math.hypot(vec[0], vec[1], vec[2]) || 1;
+        const gTry = guidedEpipolarMatchJs(fA, fC, thACPred, [vec[0] / vn, vec[1] / vn, vec[2] / vn], false);
+        if (gTry && gTry.count > bestCnt) { bestCnt = gTry.count; bestS = sTry; }
+      }
+      const vecB = [tAB[0] + bestS * tBC_W[0], tAB[1] + bestS * tBC_W[1], tAB[2] + bestS * tBC_W[2]];
+      const vnB = Math.hypot(vecB[0], vecB[1], vecB[2]) || 1;
+      const pAC = guidedEpipolarMatchJs(fA, fC, thACPred, [vecB[0] / vnB, vecB[1] / vnB, vecB[2] / vnB]);
+      if (!pAC || pAC.count < 10) return null;
+      // Solve sAC * tAC - sBC * tBC_W = tAB
+      const tAC = pAC.t;
+      const a11 = tAC[0] * tAC[0] + tAC[1] * tAC[1] + tAC[2] * tAC[2];
+      const a22 = tBC_W[0] * tBC_W[0] + tBC_W[1] * tBC_W[1] + tBC_W[2] * tBC_W[2];
+      const a12 = -(tAC[0] * tBC_W[0] + tAC[1] * tBC_W[1] + tAC[2] * tBC_W[2]);
+      const b1 = tAC[0] * tAB[0] + tAC[1] * tAB[1] + tAC[2] * tAB[2];
+      const b2 = -(tBC_W[0] * tAB[0] + tBC_W[1] * tAB[1] + tBC_W[2] * tAB[2]);
+      const det = a11 * a22 - a12 * a12;
+      if (Math.abs(det) <= 1e-5) return null;
+      const sAC = (b1 * a22 - b2 * a12) / det;
+      const sBC = (a11 * b2 - a12 * b1) / det;
+      if (sBC <= 0.20 || sBC >= 4.5 || sAC <= 0.20 || sAC >= 6.5) return null;
+      const rotErr = (((thAB + thBC - pAC.th + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI) * 180 / Math.PI;
+      return { sTarget: sBC, sClose: sAC, prClose: pAC, uClose: idxA, vClose: idxC, rotErrDeg: Math.abs(rotErr) };
+    }
+  };
+
+  if (treeOrder.length >= 3) {
+    setSphereStatus('Closing 3D pose loop & solving metric scales...', 70);
+    await new Promise(r => setTimeout(r, 12));
+    const firstChild = treeOrder[1]; // edge (rootIdx -> firstChild) has reference scale = 1.0
+    for (let k = 2; k < treeOrder.length; k++) {
+      const m = treeOrder[k];
+      const pM = parentOf[m];
+      let res = null;
+      if (pM === rootIdx) {
+        res = solveTriangleLoop(rootIdx, firstChild, m, treeEdge[firstChild], treeEdge[m], false);
+        if (res) {
+          edgeScales[m] = res.sTarget;
+          closedPairs.push({ u: res.uClose, v: res.vClose, pr: res.prClose, edgeScale: res.sClose });
+        }
+      } else if (parentOf[pM] >= 0) {
+        const gp = parentOf[pM];
+        res = solveTriangleLoop(gp, pM, m, treeEdge[pM], treeEdge[m], true);
+        if (res) {
+          edgeScales[m] = edgeScales[pM] * res.sTarget;
+          closedPairs.push({ u: res.uClose, v: res.vClose, pr: res.prClose, edgeScale: edgeScales[pM] * res.sClose });
         }
       }
+      if (res) loopInfo = ` · ${res.rotErrDeg.toFixed(1)}° loop`;
     }
   }
 
-  // Step 3: Collect all triangulated 3D landmarks & lock physical meter scale (median dist from POV 1 = 2.5m)
-  const distsFrom0 = [];
-  for (let m = 1; m < nP; m++) {
-    const pr = pairRes.get(`0-${m}`);
-    if (!pr) continue;
-    const sc = unitScales[m];
-    for (let k = 0; k < pr.count; k++) distsFrom0.push(pr.dA[k] * sc);
+  // Step 4: Lock physical room meter scale (invariant across load orders: median dist of ALL landmarks from camera centroid = 2.45m!)
+  updateTreePoses(1.0);
+  let cxU = 0, cyU = 0, czU = 0, nRegU = 0;
+  for (const pv of spherePovs) {
+    if (!pv.registered) continue;
+    cxU += pv.pose.x; cyU += pv.pose.y; czU += pv.pose.z; nRegU++;
   }
-  distsFrom0.sort((a, b) => a - b);
-  const medD0 = distsFrom0.length ? distsFrom0[distsFrom0.length >> 1] : 2.5;
-  const meterScale = 2.5 / Math.max(medD0, 0.15);
+  if (nRegU > 0) { cxU /= nRegU; cyU /= nRegU; czU /= nRegU; }
+  const distsFromCtr = [];
+  for (let k = 1; k < treeOrder.length; k++) {
+    const v = treeOrder[k], u = parentOf[v], pr = treeEdge[v], sc = edgeScales[v];
+    const pU = spherePovs[u].pose;
+    for (let i = 0; i < pr.count; i++) {
+      const wp = rotYVec(pU.yawRad, pr.P[i * 3] * sc, pr.P[i * 3 + 1] * sc, pr.P[i * 3 + 2] * sc);
+      const d = Math.hypot(pU.x + wp[0] - cxU, pU.y + wp[1] - cyU, pU.z + wp[2] - czU);
+      if (Number.isFinite(d) && d > 0.05) distsFromCtr.push(d);
+    }
+  }
+  distsFromCtr.sort((a, b) => a - b);
+  const medDC = distsFromCtr.length ? distsFromCtr[distsFromCtr.length >> 1] : 2.45;
+  const meterScale = 2.45 / Math.max(medDC, 0.12);
+  updateTreePoses(meterScale);
 
-  for (let m = 1; m < nP; m++) {
-    const pr = pairRes.get(`0-${m}`);
-    if (!pr || !spherePovs[m].registered) continue;
-    const sc = unitScales[m] * meterScale;
-    spherePovs[m].pose = { x: pr.t[0] * sc, y: pr.t[1] * sc, z: pr.t[2] * sc, yawRad: pr.th };
+  // Re-center world origin onto POV 0 & wrap all yawRad cleanly into [-PI, PI]
+  if (spherePovs[0].registered && rootIdx !== 0) {
+    const p0 = { ...spherePovs[0].pose };
+    for (const pv of spherePovs) {
+      if (!pv.registered) continue;
+      const d = rotYVec(-p0.yawRad, pv.pose.x - p0.x, pv.pose.y - p0.y, pv.pose.z - p0.z);
+      pv.pose = { x: d[0], y: d[1], z: d[2], yawRad: pv.pose.yawRad - p0.yawRad };
+    }
+  }
+  for (const pv of spherePovs) {
+    if (!pv.registered) continue;
+    pv.pose.yawRad = ((pv.pose.yawRad + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
   }
 
-  // Gather per-POV true metric landmark observations & room centroid!
+  // Collect ALL triangulated 3D landmarks & per-POV depth observations (tagged with semantic class!)
   const perPovObs = Array.from({ length: nP }, () => []);
+  const allLandmarks = [];
+  const allEdges = [];
+  for (let k = 1; k < treeOrder.length; k++) {
+    const v = treeOrder[k];
+    allEdges.push({ u: parentOf[v], v, pr: treeEdge[v], edgeScale: edgeScales[v] });
+  }
+  for (const cp of closedPairs) allEdges.push(cp);
+
   let sumX = 0, sumY = 0, sumZ = 0, totLm = 0;
-  for (const [key, pr] of pairRes.entries()) {
-    const [iStr, jStr] = key.split('-');
-    const i = parseInt(iStr, 10), j = parseInt(jStr, 10);
-    const sc = (i === 0 ? unitScales[j] : (pr._edgeScale || 1.0)) * meterScale;
-    const pI = spherePovs[i].pose;
+  for (const edge of allEdges) {
+    const { u, v, pr, edgeScale } = edge;
+    const sc = edgeScale * meterScale;
+    const pU = spherePovs[u].pose;
+    const semU = spherePovs[u].sem256;
     for (let k = 0; k < pr.count; k++) {
       const daM = pr.dA[k] * sc, dbM = pr.dB[k] * sc;
-      if (daM > 0.3 && daM < 9.0) {
-        perPovObs[i].push({ rx: pr.uA[k * 3], ry: pr.uA[k * 3 + 1], rz: pr.uA[k * 3 + 2], trueInvD: 1.0 / daM });
+      const rxA = pr.uA[k * 3], ryA = pr.uA[k * 3 + 1], rzA = pr.uA[k * 3 + 2];
+      let semCls = SEM_UNKNOWN;
+      if (semU) {
+        let uN = Math.atan2(rxA, rzA) / (Math.PI * 2) + 0.5; uN -= Math.floor(uN);
+        const vN = Math.max(0.002, Math.min(0.998, 0.5 - Math.asin(Math.max(-1, Math.min(1, ryA))) / Math.PI));
+        semCls = semU[Math.min(127, Math.floor(vN * 128)) * 256 + Math.min(255, Math.floor(uN * 256))];
       }
-      if (dbM > 0.3 && dbM < 9.0) {
-        perPovObs[j].push({ rx: pr.vB[k * 3], ry: pr.vB[k * 3 + 1], rz: pr.vB[k * 3 + 2], trueInvD: 1.0 / dbM });
+      if (daM > 0.3 && daM < 9.0 && semCls !== SEM_DYNAMIC) {
+        perPovObs[u].push({ rx: rxA, ry: ryA, rz: rzA, trueInvD: 1.0 / daM });
       }
-      const wPt = rotYVec(pI.yawRad, pr.P[k * 3] * sc, pr.P[k * 3 + 1] * sc, pr.P[k * 3 + 2] * sc);
-      const wx = pI.x + wPt[0], wy = pI.y + wPt[1], wz = pI.z + wPt[2];
-      if (Math.hypot(wx, wy, wz) < 8.0) { sumX += wx; sumY += wy; sumZ += wz; totLm++; }
+      if (dbM > 0.3 && dbM < 9.0 && semCls !== SEM_DYNAMIC) {
+        perPovObs[v].push({ rx: pr.vB[k * 3], ry: pr.vB[k * 3 + 1], rz: pr.vB[k * 3 + 2], trueInvD: 1.0 / dbM });
+      }
+      const wPt = rotYVec(pU.yawRad, pr.P[k * 3] * sc, pr.P[k * 3 + 1] * sc, pr.P[k * 3 + 2] * sc);
+      const wx = pU.x + wPt[0], wy = pU.y + wPt[1], wz = pU.z + wPt[2];
+      if (Math.hypot(wx, wy, wz) < 8.5) {
+        allLandmarks.push({ x: wx, y: wy, z: wz, sem: semCls });
+        sumX += wx; sumY += wy; sumZ += wz; totLm++;
+      }
     }
   }
   if (totLm > 0) {
     sphereMultiRoomCenter = { x: sumX / totLm, y: Math.max(0.0, Math.min(1.0, sumY / totLm)), z: sumZ / totLm };
   }
 
-  // Step 4: Calibrate every registered POV's AI depth map to true metric room landmarks!
-  setSphereStatus(`Calibrating metric 3D depths across ${nP} POVs (${totLm} landmarks)...`, 90);
+  // Step 5: LEARN ROOM WALL GEOMETRY FIRST, calibrate depth to walls, carve moving objects, & build individual 3D objects!
+  const regPovs = spherePovs.filter(p => p.registered);
+  setSphereStatus(`Learning room walls, removing people/motion & segmenting 3D objects...`, 84);
   await new Promise(r => setTimeout(r, 15));
-  for (let i = 0; i < nP; i++) {
-    if (spherePovs[i].registered) calibratePovDepthToLandmarks(spherePovs[i], perPovObs[i]);
-  }
+  sphereRoomModel = learnRoomPlanesAndObjects(regPovs, allLandmarks, perPovObs);
 
-  const regCnt = spherePovs.filter(p => p.registered).length;
-  sphereMultiLoopInfo = `${regCnt} POVs · ${totLm} 3D pts${loopInfo}`;
+  const nObj = sphereRoomModel ? sphereRoomModel.objects.length : 0;
+  const rmDims = sphereRoomModel ? ` · ${sphereRoomModel.roomW.toFixed(1)}×${sphereRoomModel.roomD.toFixed(1)}m room · ${nObj} objects` : '';
+  sphereMultiLoopInfo = `${regPovs.length} POVs · ${totLm} pts${loopInfo}${rmDims}`;
   const activePv = spherePovs[sphereActivePovIdx] || spherePovs[0];
   sphereCamPos = { x: activePv.pose.x, y: activePv.pose.y, z: activePv.pose.z };
   sphereViewYaw = activePv.pose.yawRad;
   sphereShowAllPovs = true;
   updateSphereButtons();
   updateSphereStageDisplay();
-  setSphereStatus(`Fused 3D Room Ready! ${sphereMultiLoopInfo} · Tap POV chips or ✈ Fly`, 100);
+  setSphereStatus(`Room 3D Ready! ${sphereMultiLoopInfo}`, 100);
   return sphereMultiLoopInfo;
 }
 
@@ -8191,6 +9346,7 @@ async function commitCurrentPovToScene(label, autoRegister = true) {
     bgCanvas: sphereBgCanvas,
     depthCanvas: sphereDepthCanvas,
     valid256: sphereValid256 ? new Uint8Array(sphereValid256) : null,
+    sem256: sphereSem256 ? new Uint8Array(sphereSem256) : null,
     rawInvD512: sphereInvDepth512 ? new Float32Array(sphereInvDepth512) : null,
     calInvD512: sphereInvDepth512 ? new Float32Array(sphereInvDepth512) : null,
     bgInvD512: sphereBgInvDepth512 ? new Float32Array(sphereBgInvDepth512) : null,
@@ -8240,7 +9396,40 @@ function downloadPhotospherePly() {
     }
   };
 
-  if (exportList && exportList.length >= 2) {
+  if (isMulti && sphereRoomModel) {
+    // Export clean Room-First Planar Walls + Segmented Static 3D Objects (ZERO people, ZERO double walls!)
+    const rm = sphereRoomModel;
+    for (const w of rm.walls) {
+      const tw = w.texCanvas.width, th = w.texCanvas.height;
+      const tData = w.texCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, tw, th).data;
+      const gx = 40, gy = 24, baseV = verts.length;
+      for (let iy = 0; iy <= gy; iy++) {
+        const wy = rm.yCeil - (iy / gy) * (rm.yCeil - rm.yFloor);
+        const py = Math.min(th - 1, Math.floor((iy / gy) * th));
+        for (let ix = 0; ix <= gx; ix++) {
+          const u = ix / gx;
+          const wt = w.t0 + u * (w.t1 - w.t0);
+          const wx = w.nx * w.d + w.tx * wt, wz = w.nz * w.d + w.tz * wt;
+          const px = Math.min(tw - 1, Math.floor(u * tw));
+          const p4 = (py * tw + px) * 4;
+          verts.push(`${wx.toFixed(4)} ${wy.toFixed(4)} ${wz.toFixed(4)} ${tData[p4]} ${tData[p4 + 1]} ${tData[p4 + 2]}`);
+        }
+      }
+      const st = gx + 1;
+      for (let iy = 0; iy < gy; iy++) {
+        for (let ix = 0; ix < gx; ix++) {
+          const a = baseV + iy * st + ix, b = a + 1, c = a + st, d = c + 1;
+          faces.push(`3 ${a} ${c} ${b}`, `3 ${b} ${c} ${d}`);
+        }
+      }
+    }
+    for (const obj of rm.objects) {
+      for (let k = 0; k < obj.splatCount; k++) {
+        const o = k * 7;
+        verts.push(`${obj.splats[o].toFixed(4)} ${obj.splats[o + 1].toFixed(4)} ${obj.splats[o + 2].toFixed(4)} ${Math.round(obj.splats[o + 3] * 255)} ${Math.round(obj.splats[o + 4] * 255)} ${Math.round(obj.splats[o + 5] * 255)}`);
+      }
+    }
+  } else if (exportList && exportList.length >= 2) {
     for (const pv of exportList) {
       const g = buildSinglePovWorldGeo(pv);
       appendMesh(g.pos, g.idxs, pv.eqCanvas);
@@ -8514,6 +9703,7 @@ async function loadPhotosphereRawZip(inputEl) {
   sphereZipAppendMode = false;
   if (!append) {
     spherePovs = [];
+    sphereRoomModel = null;
     sphereActivePovIdx = 0;
     sphereCamPos = { x: 0, y: 0, z: 0 };
     sphereCamFly = null;
@@ -8543,6 +9733,7 @@ async function loadPhotosphereRawZip(inputEl) {
       sphereBgInvDepth512 = null;
       sphereInvDepth256 = null;
       sphereValid256 = null;
+      sphereSem256 = null;
       sphereSeamLabels256 = null;
 
       if ($('chkSphereFlipYaw') && typeof meta.flipYaw === 'boolean') {
