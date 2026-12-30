@@ -7,6 +7,9 @@
 #include <img_converters.h>
 #include <cstdio>
 #include <cstring>
+#include <cmath>
+
+extern "C" int SCCB_Deinit(void);
 
 // ============================================================================
 // Security Camera Mode Controller for M5Stack StackChan (CoreS3 GC0308 Sensor)
@@ -33,7 +36,7 @@ public:
 
     bool isActive() const     { return _active; }
     bool isCamRunning() const { return _camRunning; }
-    bool ownsI2c() const      { return _camRunning; }
+    bool ownsI2c() const      { return _camRunning && !_sccbReleased; }
     bool camEnabled() const   { return _camEnabled; }
     bool ledsEnabled() const  { return _ledsEnabled; }
     bool screenEnabled() const{ return _screenEnabled; }
@@ -50,6 +53,8 @@ public:
             _triggerMode = false;
             _capturePending = false;
             _aeLocked = false;
+            _sphereLockAeOnInit = false;
+            _imuSteadySinceMs = 0;
             discardTxBuf();
         } else {
             _fpsCount = 0;
@@ -88,12 +93,14 @@ public:
         _lastStatusMs = 0; // Push updated status immediately
     }
 
-    // Photosphere triggered-capture control (captures full 640x480 high-Q JPEGs on demand with real servo angles!)
-    void setSphereTriggerMode(bool enable, uint8_t quality, uint8_t expMode) {
+    // Photosphere triggered-capture control (captures full 640x480 high-Q JPEGs on demand with real servo angles + IMU stability gate!)
+    void setSphereTriggerMode(bool enable, uint8_t quality, uint8_t expMode, bool lockAeOnInit = true) {
         if (!enable) {
             _triggerMode = false;
             _capturePending = false;
-            if (_aeLocked && _camRunning) {
+            _sphereLockAeOnInit = false;
+            _imuSteadySinceMs = 0;
+            if (_aeLocked && _camRunning && !_sccbReleased) {
                 sensor_t* s = esp_camera_sensor_get();
                 if (s) {
                     s->set_exposure_ctrl(s, 1);
@@ -106,21 +113,28 @@ public:
         }
         uint8_t newQ = (quality >= 10 && quality <= 95) ? quality : 88;
         uint8_t newExp = expMode & 0x03;
-        bool needReinit = !_camRunning || !_camEnabled || (_resMode != 2) || (_expMode != newExp) || _aeLocked;
+        bool needReinit = !_camRunning || !_camEnabled || (_resMode != 2) || (_expMode != newExp) ||
+                          (_aeLocked != lockAeOnInit) || !_sccbReleased;
         _camEnabled = true;
         _resMode = 2; // Full native 640x480 VGA
         _quality = newQ;
         _expMode = newExp;
         _orientFlags = 0; // Always unmirrored, right-side up for photosphere geometry
         _triggerMode = true;
+        _sphereLockAeOnInit = lockAeOnInit;
         _capturePending = false;
-        _aeLocked = false;
+        _imuSteadySinceMs = 0;
         discardTxBuf();
         if (needReinit) {
             _hwDirty = true;
             _standbyDirty = true;
         }
         _lastStatusMs = 0;
+    }
+
+    void notifyServoMoved(uint32_t now) {
+        _lastServoMoveMs = now;
+        _imuSteadySinceMs = 0;
     }
 
     void requestSphereShot(uint8_t quality, uint8_t aeLockAction, int16_t yawTenths, int16_t pitchTenths,
@@ -133,6 +147,10 @@ public:
         _shotAx = axMg;
         _shotAy = ayMg;
         _shotAz = azMg;
+        _captureReqMs = millis();
+        _imuSteadySinceMs = 0;
+        _imuPrevValid = false;
+        _lastSettlePollMs = 0;
         _capturePending = true;
         if (!_camRunning) {
             _camEnabled = true;
@@ -159,6 +177,11 @@ public:
         _otaPaused = true;
         discardTxBuf();
         if (_camRunning) {
+            if (_sccbReleased) {
+                M5.In_I2C.release();
+                delay(5);
+                _sccbReleased = false;
+            }
             esp_camera_deinit();
             _camRunning = false;
             M5.In_I2C.begin();
@@ -181,6 +204,11 @@ public:
 
         // 1. If camera is currently running, cleanly stop it and restore M5.In_I2C
         if (_camRunning) {
+            if (_sccbReleased) {
+                M5.In_I2C.release();
+                delay(5);
+                _sccbReleased = false;
+            }
             esp_camera_deinit();
             _camRunning = false;
             M5.In_I2C.begin();
@@ -230,10 +258,29 @@ public:
                     applyGc0308ExposureTuning(s, _expMode);
                 }
                 // Warm up frames so GC0308 auto-exposure & AWB settle cleanly
-                const int warmFrames = _triggerMode ? 5 : 2;
+                const int warmFrames = _triggerMode ? 6 : 2;
                 for (int i = 0; i < warmFrames; ++i) {
                     camera_fb_t* f = esp_camera_fb_get();
                     if (f) esp_camera_fb_return(f);
+                }
+                // In Photosphere Trigger Mode: lock AE/AGC/AWB (if requested), then release SCCB I2C back to
+                // M5.In_I2C so the BMI270 6-axis IMU runs concurrently with DVP DMA for zero-blur steadiness gating!
+                if (_triggerMode) {
+                    if (_sphereLockAeOnInit && s) {
+                        s->set_exposure_ctrl(s, 0);
+                        s->set_gain_ctrl(s, 0);
+                        s->set_whitebal(s, 0);
+                        _aeLocked = true;
+                    } else {
+                        _aeLocked = false;
+                    }
+                    SCCB_Deinit();
+                    delay(5);
+                    M5.In_I2C.begin();
+                    delay(10);
+                    _sccbReleased = true;
+                } else {
+                    _sccbReleased = false;
                 }
             } else {
                 _camRunning = false;
@@ -299,46 +346,86 @@ public:
         }
 
         // 4. Capture next frame when previous BLE JPEG finished transmitting
-        //    In Photosphere Trigger Mode, only capture on explicit request (zero motion blur, exact encoder tag!)
+        //    In Photosphere Trigger Mode, wait for servos to stop + post-move delay + BMI270 IMU steadiness!
         if (_txJpgBuf != nullptr) return;
         if (_triggerMode) {
             if (!_capturePending) return;
-            _capturePending = false;
 
-            // Optional unlock before capture
-            if (_shotAeAction == 2) {
-                sensor_t* s = esp_camera_sensor_get();
-                if (s) {
-                    s->set_exposure_ctrl(s, 1);
-                    s->set_gain_ctrl(s, 1);
-                    s->set_whitebal(s, 1);
+            const bool timedOut = (now - _captureReqMs) >= 2400;
+            if (!timedOut) {
+                // Poll servo & IMU stability at 50 Hz (20 ms) without blocking BLE or motion_task
+                if (now - _lastSettlePollMs < 20) return;
+                _lastSettlePollMs = now;
+
+                // 1) Wait until both M5StackChan spring & physical SCSCL servos report stopped
+                if (M5StackChan.Motion.isMoving()) {
+                    _lastServoMoveMs = now;
+                    _imuSteadySinceMs = 0;
+                    _imuPrevValid = false;
+                    return;
                 }
-                _aeLocked = false;
+
+                // 2) Enforce post-servo-movement settling delay (260 ms) for mechanical ringing to decay
+                if ((now - _lastServoMoveMs) < 260) {
+                    _imuSteadySinceMs = 0;
+                    return;
+                }
+
+                // 3) Check live BMI270 accelerometer + gyroscope for rock-solid platform steadiness
+                if (_sccbReleased) {
+                    float ax = 0, ay = 0, az = 1.0f;
+                    float gx = 0, gy = 0, gz = 0;
+                    if (M5.Imu.getAccel(&ax, &ay, &az)) {
+                        M5.Imu.getGyro(&gx, &gy, &gz);
+                        _shotAx = static_cast<int16_t>(ax * 1000.0f);
+                        _shotAy = static_cast<int16_t>(ay * 1000.0f);
+                        _shotAz = static_cast<int16_t>(az * 1000.0f);
+
+                        float accDelta = 0.0f;
+                        if (_imuPrevValid) {
+                            float dax = ax - _imuPrevAx;
+                            float day = ay - _imuPrevAy;
+                            float daz = az - _imuPrevAz;
+                            accDelta = sqrtf(dax * dax + day * day + daz * daz);
+                        }
+                        _imuPrevAx = ax; _imuPrevAy = ay; _imuPrevAz = az;
+                        _imuPrevValid = true;
+
+                        float gravDev = fabsf(sqrtf(ax * ax + ay * ay + az * az) - 1.0f);
+                        float gyroMag = sqrtf(gx * gx + gy * gy + gz * gz);
+
+                        // Steady: accel jitter < 0.035g, gravity deviation < 0.06g, angular rate < 2.2 deg/s
+                        const bool steadyNow = (accDelta < 0.035f) && (gravDev < 0.06f) && (gyroMag < 2.2f);
+                        if (!steadyNow) {
+                            _imuSteadySinceMs = 0;
+                            return;
+                        }
+                        if (_imuSteadySinceMs == 0) {
+                            _imuSteadySinceMs = now;
+                            return;
+                        }
+                        // Require 200 ms of continuous IMU steadiness before firing the shutter!
+                        if ((now - _imuSteadySinceMs) < 200) {
+                            return;
+                        }
+                    }
+                }
             }
 
-            // Flush 2 buffered DMA frames so we capture a crisp post-settle frame!
-            for (int i = 0; i < 2; ++i) {
+            _capturePending = false;
+
+            // Flush 3 buffered DMA frames so we ONLY keep a crisp frame exposed completely after settling!
+            for (int i = 0; i < 3; ++i) {
                 camera_fb_t* stale = esp_camera_fb_get();
                 if (stale) esp_camera_fb_return(stale);
             }
             camera_fb_t* fb = esp_camera_fb_get();
             if (!fb) return;
 
-            // Snapshot exact real hardware servo angles at shutter instant!
+            // Snapshot exact settled hardware servo angles at shutter instant!
             auto ang = M5StackChan.Motion.getCurrentAngles();
             _shotYaw = static_cast<int16_t>(ang.x);
             _shotPitch = static_cast<int16_t>(ang.y);
-
-            // Optional AE/AGC/AWB lock right after metering the first shot so the whole sweep has uniform exposure!
-            if (_shotAeAction == 1 && !_aeLocked) {
-                sensor_t* s = esp_camera_sensor_get();
-                if (s) {
-                    s->set_exposure_ctrl(s, 0);
-                    s->set_gain_ctrl(s, 0);
-                    s->set_whitebal(s, 0);
-                }
-                _aeLocked = true;
-            }
 
             if (_screenEnabled && _disp) {
                 renderLocalViewfinder(fb);
@@ -633,16 +720,24 @@ private:
     uint8_t   _ledR = 16, _ledG = 68, _ledB = 28;
 
     bool      _camRunning = false;
+    bool      _sccbReleased = false;
     bool      _hwDirty = false;
     bool      _otaPaused = false;
     bool      _standbyDirty = true;
     bool      _triggerMode = false;
+    bool      _sphereLockAeOnInit = true;
     bool      _capturePending = false;
     bool      _aeLocked = false;
     uint8_t   _shotAeAction = 0;
     int16_t   _shotYaw = 0;
     int16_t   _shotPitch = 0;
     int16_t   _shotAx = 0, _shotAy = 0, _shotAz = 0;
+    uint32_t  _lastServoMoveMs = 0;
+    uint32_t  _captureReqMs = 0;
+    uint32_t  _imuSteadySinceMs = 0;
+    uint32_t  _lastSettlePollMs = 0;
+    bool      _imuPrevValid = false;
+    float     _imuPrevAx = 0.0f, _imuPrevAy = 0.0f, _imuPrevAz = 1.0f;
     esp_err_t _lastInitErr = ESP_OK;
 
     uint8_t*  _txJpgBuf = nullptr;

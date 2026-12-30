@@ -413,7 +413,7 @@
 <div id="remoteShell">
 
 <header>
-  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.7rem;font-weight:700;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 6px">v0.10.1</span></h1>
+  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.7rem;font-weight:700;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 6px">v0.10.2</span></h1>
   <div class="row" style="flex-wrap:nowrap">
     <button id="btnConnectBle" class="primary">Connect BLE</button>
     <button id="btnOpenTools" onclick="toggleToolsDrawer(true)">⚙ Tools</button>
@@ -671,7 +671,7 @@
 
       <!-- Firmware Flasher -->
       <div class="card" id="flashCard">
-        <h2><span>Firmware Flasher (v0.10.1 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
+        <h2><span>Firmware Flasher (v0.10.2 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
         <div class="row" style="margin-bottom:8px">
           <button id="btnFlashBle" class="primary" onclick="flashViaBleOta()" disabled>⚡ Flash via BLE OTA</button>
           <button id="btnBootMode" onclick="enterBootloader()" disabled>Reboot to Download</button>
@@ -4511,11 +4511,13 @@ async function startPhotosphere(mode) {
   if ($('camMetaPill')) $('camMetaPill').textContent = `0/${plan.length}`;
   updateSphereStageDisplay();
 
-  // Init camera in Full VGA 640x480 Trigger Mode and move to Shot #1
-  setSphereStatus('Initializing GC0308 Full VGA (640×480)...', 2);
-  sendSphereCmd(1, qual, expMode, 0);
-  sendSphereMoveHead(plan[0].yaw, plan[0].pitch, 520);
-  await new Promise(r => setTimeout(r, 1250));
+  // Move to Shot #1 and let servos settle BEFORE initializing GC0308 + locking AE/AWB on Shot #1's actual view!
+  setSphereStatus('Aiming at center & settling...', 2);
+  sendSphereMoveHead(plan[0].yaw, plan[0].pitch, 500);
+  await new Promise(r => setTimeout(r, 700));
+  setSphereStatus('Initializing GC0308 Full VGA & metering...', 5);
+  sendSphereCmd(1, qual, expMode, lockAe ? 1 : 0);
+  await new Promise(r => setTimeout(r, 950));
 
   let prevYaw = plan[0].yaw;
   let prevPitch = plan[0].pitch;
@@ -4526,21 +4528,19 @@ async function startPhotosphere(mode) {
       const wp = plan[idx];
       const travel = Math.max(Math.abs(wp.yaw - prevYaw), Math.abs(wp.pitch - prevPitch));
       if (idx > 0) {
-        sendSphereMoveHead(wp.yaw, wp.pitch, 560);
-        const settleMs = Math.max(380, Math.min(880, Math.round(320 + travel * 4.5)));
-        setSphereStatus(`Moving to ${wp.yaw >= 0 ? '+' : ''}${wp.yaw}°, ${wp.pitch}° (${idx + 1}/${plan.length})...`, ((idx + 0.2) / plan.length) * 90);
+        sendSphereMoveHead(wp.yaw, wp.pitch, 520);
+        const settleMs = Math.max(460, Math.min(980, Math.round(360 + travel * 4.8)));
+        setSphereStatus(`Moving & settling ${wp.yaw >= 0 ? '+' : ''}${wp.yaw}°, ${wp.pitch}° (${idx + 1}/${plan.length})...`, ((idx + 0.2) / plan.length) * 90);
         await new Promise(r => setTimeout(r, settleMs));
       }
       if (sphereAbort || !isConnected()) break;
 
-      // Shot #1 locks AE/AGC/AWB right after metering if AE Lock is checked
-      const aeAct = (idx === 0 && lockAe) ? 1 : 0;
       let res = null;
       for (let attempt = 0; attempt < 2; attempt++) {
         if (sphereAbort) break;
-        setSphereStatus(`Capturing ${idx + 1}/${plan.length} (${wp.yaw >= 0 ? '+' : ''}${wp.yaw}°, ${wp.pitch}°)...`, ((idx + 0.5) / plan.length) * 90);
-        const pShot = waitForOneSphereShot(5500);
-        sendSphereCmd(2, qual, expMode, aeAct);
+        setSphereStatus(`Waiting for IMU steady & capturing ${idx + 1}/${plan.length}...`, ((idx + 0.5) / plan.length) * 90);
+        const pShot = waitForOneSphereShot(8500);
+        sendSphereCmd(2, qual, expMode, 0);
         try {
           res = await pShot;
           break;

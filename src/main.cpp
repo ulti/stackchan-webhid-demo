@@ -871,6 +871,7 @@ static void handleHidPacket(const OutPacket& pkt) {
             sAnimCount = 0;
             sJoyActive = false; sJoyVx = 0; sJoyVy = 0;
             sPoseMoveQuietUntilMs = now + 700;
+            sSecCam.notifyServoMoved(now);
             M5StackChan.Motion.move(yaw, pitch, spd);
             break;
         }
@@ -891,6 +892,7 @@ static void handleHidPacket(const OutPacket& pkt) {
             sAnimCount = 0;
             sJoyActive = false; sJoyVx = 0; sJoyVy = 0;
             sPoseMoveQuietUntilMs = now + 900;
+            sSecCam.notifyServoMoved(now);
             M5StackChan.Motion.move(0, 220, spd);
             break;
         }
@@ -1263,7 +1265,7 @@ static void handleHidPacket(const OutPacket& pkt) {
                 sJoyActive = false; sJoyVx = 0; sJoyVy = 0;
                 sScreenMode = 4;
                 sSecCam.setActive(true);
-                sSecCam.setSphereTriggerMode(true, qual, expMode);
+                sSecCam.setSphereTriggerMode(true, qual, expMode, aeAct != 0);
             } else if (action == 2) {
                 // Capture 1 high-quality VGA photo with exact live servo angles & IMU readings!
                 if (sScreenMode != 4) {
@@ -1859,7 +1861,7 @@ void setup() {
     // Silent home pose on startup (no boot boops!)
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
-    setSpeech("StackChan v0.10.1", 3000);
+    setSpeech("StackChan v0.10.2", 3000);
 }
 
 void loop() {
