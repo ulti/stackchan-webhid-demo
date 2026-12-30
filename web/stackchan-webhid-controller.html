@@ -586,6 +586,7 @@
       <button id="btnSphereStop" class="danger" onclick="stopPhotosphere()" style="display:none;flex:0.85;padding:6px 4px;font-size:0.73rem">⏹ Stop</button>
       <button id="btnSphereView" onclick="toggleSphereViewMode()" style="padding:6px 7px;font-size:0.72rem" title="Cycle between 3D 360° viewer, Flat map, and Last captured photo">🌐 360°</button>
       <button id="btnSphereSave" onclick="downloadPhotosphereJpg()" disabled style="padding:6px 8px;font-size:0.72rem" title="Download 2048×1024 360° Photo Sphere JPEG with XMP metadata">💾 360°</button>
+      <button id="btnSphereRaw" onclick="downloadPhotosphereRawZip()" disabled style="padding:6px 7px;font-size:0.72rem" title="Download raw 640×480 JPGs + exact servo/IMU metadata.json as a .zip for offline calibration &amp; splat testing">📦 Raw</button>
     </div>
     <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:nowrap;gap:6px;margin-bottom:4px">
       <span id="sphereStatus" style="font-size:0.7rem;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1">Ready · Connect BLE &amp; tap Full Dome or Quick Pano</span>
@@ -4256,6 +4257,7 @@ function updateSphereButtons() {
   if ($('btnSpherePano'))  $('btnSpherePano').style.display  = sphereRunning ? 'none' : '';
   if ($('btnSphereStop'))  $('btnSphereStop').style.display  = sphereRunning ? '' : 'none';
   if ($('btnSphereSave'))  $('btnSphereSave').disabled  = sphereRunning || sphereShots.length === 0;
+  if ($('btnSphereRaw'))   $('btnSphereRaw').disabled   = sphereRunning || sphereShots.length === 0;
   if ($('btnSphereAlign')) $('btnSphereAlign').disabled = sphereRunning || sphereShots.length < 2;
   if ($('btnSphereView')) {
     $('btnSphereView').textContent = (sphereViewMode === '360') ? '🌐 360°'
@@ -4555,8 +4557,12 @@ async function startPhotosphere(mode) {
       const measPitch = res.meta ? res.meta.pitchDeg : wp.pitch;
       const shot = {
         ...decoded,
+        jpgBytes: new Uint8Array(res.jpgBytes),
         yawDeg: measYaw,
         pitchDeg: measPitch,
+        ax: res.meta ? res.meta.ax : 0,
+        ay: res.meta ? res.meta.ay : 1,
+        az: res.meta ? res.meta.az : 0,
         cmdYaw: wp.yaw,
         cmdPitch: wp.pitch,
         dYaw: 0,
@@ -5244,6 +5250,126 @@ async function downloadPhotosphereJpg() {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   setSphereStatus(`Saved 2048×1024 360° XMP JPG (${(xmpU8.length / 1024).toFixed(0)} KB)!`, 100);
+}
+
+// Build a standard uncompressed (STORE) PKZIP archive in pure JS using existing calcCrc32()
+function buildStoreZip(entries) {
+  const enc = new TextEncoder();
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+
+  for (const e of entries) {
+    const nameBytes = enc.encode(e.name);
+    const data = e.data;
+    const crc = calcCrc32(data);
+    const size = data.length;
+
+    const lfh = new Uint8Array(30 + nameBytes.length);
+    const ldv = new DataView(lfh.buffer);
+    ldv.setUint32(0, 0x04034b50, true); // Local file header signature
+    ldv.setUint16(4, 20, true);         // Version needed (2.0)
+    ldv.setUint16(6, 0, true);          // Flags
+    ldv.setUint16(8, 0, true);          // Compression = 0 (STORE)
+    ldv.setUint16(10, 0, true);         // Mod time
+    ldv.setUint16(12, 0, true);         // Mod date
+    ldv.setUint32(14, crc, true);
+    ldv.setUint32(18, size, true);
+    ldv.setUint32(22, size, true);
+    ldv.setUint16(26, nameBytes.length, true);
+    ldv.setUint16(28, 0, true);
+    lfh.set(nameBytes, 30);
+    localParts.push(lfh, data);
+
+    const cdh = new Uint8Array(46 + nameBytes.length);
+    const cdv = new DataView(cdh.buffer);
+    cdv.setUint32(0, 0x02014b50, true); // Central directory header signature
+    cdv.setUint16(4, 20, true);         // Version made by
+    cdv.setUint16(6, 20, true);         // Version needed
+    cdv.setUint16(8, 0, true);
+    cdv.setUint16(10, 0, true);         // Compression = STORE
+    cdv.setUint16(12, 0, true);
+    cdv.setUint16(14, 0, true);
+    cdv.setUint32(16, crc, true);
+    cdv.setUint32(20, size, true);
+    cdv.setUint32(24, size, true);
+    cdv.setUint16(28, nameBytes.length, true);
+    cdv.setUint16(30, 0, true);
+    cdv.setUint16(32, 0, true);
+    cdv.setUint16(34, 0, true);
+    cdv.setUint16(36, 0, true);
+    cdv.setUint32(38, 0, true);
+    cdv.setUint32(42, offset, true);
+    cdh.set(nameBytes, 46);
+    centralParts.push(cdh);
+
+    offset += lfh.length + size;
+  }
+
+  let cdSize = 0;
+  for (const c of centralParts) cdSize += c.length;
+  const eocd = new Uint8Array(22);
+  const edv = new DataView(eocd.buffer);
+  edv.setUint32(0, 0x06054b50, true);
+  edv.setUint16(4, 0, true);
+  edv.setUint16(6, 0, true);
+  edv.setUint16(8, entries.length, true);
+  edv.setUint16(10, entries.length, true);
+  edv.setUint32(12, cdSize, true);
+  edv.setUint32(16, offset, true);
+  edv.setUint16(20, 0, true);
+
+  const totalLen = offset + cdSize + 22;
+  const out = new Uint8Array(totalLen);
+  let pos = 0;
+  for (const p of localParts) { out.set(p, pos); pos += p.length; }
+  for (const c of centralParts) { out.set(c, pos); pos += c.length; }
+  out.set(eocd, pos);
+  return out;
+}
+
+function downloadPhotosphereRawZip() {
+  if (sphereShots.length === 0) return;
+  const meta = {
+    version: 'v0.10.2-raw',
+    capturedAt: new Date().toISOString(),
+    device: 'M5Stack CoreS3 StackChan (GC0308)',
+    aeLocked: !!$('chkSphereAeLock')?.checked,
+    expMode: parseInt($('sphereExpSelect')?.value || '0', 10),
+    hfovSliderDeg: parseFloat($('sphereFovSlider')?.value || '51'),
+    flipYaw: !!$('chkSphereFlipYaw')?.checked,
+    shots: sphereShots.map((s, idx) => ({
+      index: idx,
+      file: `shot_${String(idx).padStart(2, '0')}.jpg`,
+      width: s.w,
+      height: s.h,
+      yawDeg: Number(s.yawDeg.toFixed(2)),
+      pitchDeg: Number(s.pitchDeg.toFixed(2)),
+      cmdYawDeg: s.cmdYaw,
+      cmdPitchDeg: s.cmdPitch,
+      ax: Number((s.ax ?? 0).toFixed(4)),
+      ay: Number((s.ay ?? 1).toFixed(4)),
+      az: Number((s.az ?? 0).toFixed(4)),
+      alignDYaw: Number(s.dYaw.toFixed(3)),
+      alignDPitch: Number(s.dPitch.toFixed(3)),
+      bytes: s.jpgBytes ? s.jpgBytes.length : 0
+    }))
+  };
+  const entries = [{ name: 'metadata.json', data: new TextEncoder().encode(JSON.stringify(meta, null, 2)) }];
+  sphereShots.forEach((s, idx) => {
+    if (s.jpgBytes) {
+      entries.push({ name: `shot_${String(idx).padStart(2, '0')}.jpg`, data: s.jpgBytes });
+    }
+  });
+  const zipBytes = buildStoreZip(entries);
+  const blob = new Blob([zipBytes], { type: 'application/zip' });
+  const a = document.createElement('a');
+  const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  a.href = URL.createObjectURL(blob);
+  a.download = `stackchan-sphere-raw-${ts}.zip`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  setSphereStatus(`Saved raw dataset ZIP (${sphereShots.length} shots · ${(zipBytes.length / 1024).toFixed(0)} KB)!`, 100);
 }
 </script>
 </body>
