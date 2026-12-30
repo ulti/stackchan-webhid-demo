@@ -602,7 +602,7 @@
       <input type="range" id="sphereFovSlider" min="36" max="68" step="0.5" value="46.5" oninput="onSphereFovInput(this.value)" style="flex:1;height:15px" />
       <label style="display:inline-flex;align-items:center;gap:2px;white-space:nowrap" title="Lock GC0308 exposure &amp; white balance after center metering"><input type="checkbox" id="chkSphereAeLock" checked />AE</label>
       <label style="display:inline-flex;align-items:center;gap:2px;white-space:nowrap" title="GC0308 radial vignette lift + overlap RGB exposure equalization"><input type="checkbox" id="chkSphereExpMatch" checked onchange="restitchSpherePreview()" />Exp</label>
-      <label style="display:inline-flex;align-items:center;gap:2px;white-space:nowrap" title="Reconstruct 3D room depth mesh from StackChan's gimbal lever-arm parallax"><input type="checkbox" id="chkSphereParallax" checked onchange="restitchSpherePreview()" />3D</label>
+      <label style="display:inline-flex;align-items:center;gap:2px;white-space:nowrap" title="Build segmented 2-layer 3D model using local browser AI Depth (Depth Anything V2) + background inpainting &amp; splats"><input type="checkbox" id="chkSphereParallax" checked onchange="onSphere3dToggle()" />AI 3D</label>
       <select id="sphereParallaxScale" onchange="onSphereParallaxScaleChange()" title="Virtual StackChan head lever-arm parallax multiplier (1× = exact physical 2.8cm)" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:7px;padding:2px 3px;font-size:0.66rem">
         <option value="1">1×</option>
         <option value="3" selected>3×</option>
@@ -4246,34 +4246,55 @@ const SPHERE_K1 = -0.04;         // Measured GC0308 mild barrel distortion
 const SPHERE_VIG_BOOST = 0.14;   // Soft-knee radial corner lift
 const SPHERE_LEVER_F = 0.028;    // Calibrated StackChan +2.8cm forward lever arm
 const SPHERE_LEVER_U = -0.015;   // CoreS3 bottom-bezel GC0308 camera below pitch axis
-const SPHERE_MESH_W = 160;       // 3D room mesh longitude segments (25,600 tris!)
-const SPHERE_MESH_H = 80;        // 3D room mesh latitude segments
+const SPHERE_BG_W = 160;         // Layer 0 smooth far-room shell longitude segments
+const SPHERE_BG_H = 80;          // Layer 0 smooth far-room shell latitude segments
+const SPHERE_FG_W = 240;         // Layer 1 depth-cut sharp foreground mesh longitude segments
+const SPHERE_FG_H = 120;         // Layer 1 depth-cut sharp foreground mesh latitude segments
 
 let sphereRunning = false;
 let sphereAbort = false;
 let sphereShots = []; // [{ rgba, w, h, gray160, yawDeg, pitchDeg, ax, ay, az, dYaw, dPitch, dRoll, gR, gG, gB, kb, jpgBytes, blobUrl }]
 let spherePendingMeta = new Map(); // frameId -> { yawDeg, pitchDeg, ax, ay, az }
 let sphereShotWaiter = null; // { resolve, reject, timer }
-let sphereViewMode = '360'; // '360' (StackChan 3D POV), 'sway' (3D Orbit Sway), 'flat', 'depth', 'photo'
+let sphereViewMode = '360'; // '360' (StackChan 3D POV), 'sway' (3D Orbit Sway), 'splats' (Pure 3D Splats), 'flat', 'depth', 'photo'
 let sphereViewYaw = 0;      // radians
 let sphereViewPitch = 0.16; // radians
 let sphereViewFovDeg = 52;  // vertical FOV (near StackChan's real camera feel, pinch/wheel zoomable!)
 let sphereEqCanvas = null;  // Offscreen equirectangular canvas (1024x512 POT)
-let sphereDepthCanvas = null; // Offscreen Turbo-colorized depth map (256x128 POT)
-let sphereInvDepth256 = null; // Float32Array(256*128) in [0.22..4.0 m^-1]
+let sphereBgCanvas = null;  // Offscreen background-inpainted Layer 0 canvas (1024x512 POT)
+let sphereDepthCanvas = null; // Offscreen Turbo-colorized depth map (512x256 POT)
+let sphereInvDepth512 = null; // Float32Array(512*256) sharp AI (or MVS) inverse depth [0.22..3.6 m^-1]
+let sphereBgInvDepth512 = null; // Float32Array(512*256) smooth far-background depth envelope
+let sphereInvDepth256 = null; // Legacy alias for quick checks
 let sphereValid256 = null;    // Uint8Array(256*128) valid coverage mask
 let sphereSeamLabels256 = null; // Int16Array(256*128) cached photometric seam map
+let sphereDepthSource = '';   // 'AI' or 'MVS'
+let sphereAiPipelinePromise = null;
+let sphereAiModule = null;
+let sphereAiBusy = false;
+
 let sphereGl = null;
 let sphereGlQuadProg = null;
 let sphereGlMeshProg = null;
+let sphereGlSplatProg = null;
 let sphereGlQuadBuf = null;
-let sphereGlMeshPosBuf = null;
-let sphereGlMeshUvBuf = null;
-let sphereGlMeshIdxBuf = null;
-let sphereGlMeshIdxCount = 0;
+let sphereGlBgPosBuf = null;
+let sphereGlBgUvBuf = null;
+let sphereGlBgIdxBuf = null;
+let sphereGlBgIdxCount = 0;
+let sphereGlFgPosBuf = null;
+let sphereGlFgUvBuf = null;
+let sphereGlFgIdxBuf = null;
+let sphereGlFgIdxCount = 0;
+let sphereGlRimSplatBuf = null;
+let sphereGlRimSplatCount = 0;
+let sphereGlFullSplatBuf = null;
+let sphereGlFullSplatCount = 0;
 let sphereGlTex = null;
+let sphereGlBgTex = null;
 let sphereGlDepthTex = null;
 let sphereGlTexDirty = true;
+let sphereGlBgTexDirty = true;
 let sphereGlDepthDirty = true;
 let sphereGlMeshDirty = true;
 let sphereFovDebounce = null;
@@ -4298,11 +4319,12 @@ function updateSphereButtons() {
   if ($('btnSpherePly'))   $('btnSpherePly').disabled   = sphereRunning || !sphereEqCanvas;
   if ($('btnSphereAlign')) $('btnSphereAlign').disabled = sphereRunning || sphereShots.length < 2;
   if ($('btnSphereView')) {
-    const use3d = !!$('chkSphereParallax')?.checked && !!sphereInvDepth256;
+    const use3d = !!$('chkSphereParallax')?.checked && !!sphereInvDepth512;
     $('btnSphereView').textContent = (sphereViewMode === '360') ? (use3d ? '🤖 3D' : '🌐 360°')
       : (sphereViewMode === 'sway' ? '🌀 Sway'
+      : (sphereViewMode === 'splats' ? '✨ Splats'
       : (sphereViewMode === 'flat' ? '🗺 Flat'
-      : (sphereViewMode === 'depth' ? '🌈 Depth' : '📷 Photo')));
+      : (sphereViewMode === 'depth' ? '🌈 Depth' : '📷 Photo'))));
   }
 }
 
@@ -4329,7 +4351,7 @@ function startSphereSwayLoop() {
   sphereSwayStartMs = performance.now();
   const tick = () => {
     sphereSwayAnim = 0;
-    if (activeRemoteTab !== 'sphere' || sphereRunning || sphereViewMode !== 'sway' || !sphereEqCanvas) return;
+    if (activeRemoteTab !== 'sphere' || sphereRunning || (sphereViewMode !== 'sway' && sphereViewMode !== 'splats') || !sphereEqCanvas) return;
     renderSphereViewer();
     sphereSwayAnim = requestAnimationFrame(tick);
   };
@@ -4358,7 +4380,7 @@ function updateSphereStageDisplay() {
     if ($('camImg')) $('camImg').style.display = 'none';
     if ($('camPlaceholder')) {
       $('camPlaceholder').style.display = 'block';
-      $('camPlaceholder').innerHTML = '<strong>🌐 3D Photosphere &amp; Room Model</strong><br><span style="font-size:0.75rem">Tap <b>Dome</b> (24 shots), <b>Ultra</b> (36 shots, best 3D depth), <b>Pano</b> (10 shots), or <b>📂 Load</b> a saved raw .zip.</span>';
+      $('camPlaceholder').innerHTML = '<strong>🌐 AI 3D Photosphere &amp; Splats</strong><br><span style="font-size:0.75rem">Tap <b>Dome</b> (24 shots), <b>Ultra</b> (36 shots), <b>Pano</b> (10 shots), or <b>📂 Load</b> a saved raw .zip.</span>';
     }
     return;
   }
@@ -4370,16 +4392,18 @@ function updateSphereStageDisplay() {
     if ($('camImg')) $('camImg').style.display = 'none';
     if ($('camPlaceholder')) $('camPlaceholder').style.display = 'none';
     if (sphereCanvas) sphereCanvas.style.display = 'block';
-    const use3d = !!$('chkSphereParallax')?.checked && !!sphereInvDepth256;
+    const use3d = !!$('chkSphereParallax')?.checked && !!sphereInvDepth512;
     if ($('camLiveLabel')) {
       const sc = $('sphereParallaxScale')?.value || '3';
+      const srcTag = sphereDepthSource ? `${sphereDepthSource} ` : '';
       $('camLiveLabel').textContent = (sphereViewMode === '360')
-        ? (use3d ? `STACKCHAN 3D (${sc}×)` : '360° SPHERE')
-        : (sphereViewMode === 'sway' ? `3D SWAY (${sc}×)`
-        : (sphereViewMode === 'depth' ? '3D DEPTH MAP' : 'FLAT MAP'));
+        ? (use3d ? `${srcTag}3D POV (${sc}×)` : '360° SPHERE')
+        : (sphereViewMode === 'sway' ? `${srcTag}3D SWAY (${sc}×)`
+        : (sphereViewMode === 'splats' ? `${srcTag}3D SPLATS (${sc}×)`
+        : (sphereViewMode === 'depth' ? `${srcTag}DEPTH MAP` : 'FLAT MAP')));
     }
     renderSphereViewer();
-    if (sphereViewMode === 'sway') startSphereSwayLoop();
+    if (sphereViewMode === 'sway' || sphereViewMode === 'splats') startSphereSwayLoop();
     else stopSphereSwayLoop();
   }
 }
@@ -4396,9 +4420,10 @@ function onSphereTabVisibility(visible) {
 }
 
 function toggleSphereViewMode() {
-  const has3d = !!sphereInvDepth256 && !!$('chkSphereParallax')?.checked;
+  const has3d = !!sphereInvDepth512 && !!$('chkSphereParallax')?.checked;
   if (sphereViewMode === '360') sphereViewMode = has3d ? 'sway' : 'flat';
-  else if (sphereViewMode === 'sway') sphereViewMode = 'flat';
+  else if (sphereViewMode === 'sway') sphereViewMode = 'splats';
+  else if (sphereViewMode === 'splats') sphereViewMode = 'flat';
   else if (sphereViewMode === 'flat') sphereViewMode = has3d ? 'depth' : 'photo';
   else if (sphereViewMode === 'depth') sphereViewMode = 'photo';
   else sphereViewMode = '360';
@@ -4408,6 +4433,18 @@ function toggleSphereViewMode() {
 
 function onSphereParallaxScaleChange() {
   updateSphereStageDisplay();
+}
+
+async function onSphere3dToggle() {
+  if (sphereShots.length === 0 || !sphereEqCanvas) return;
+  const use3d = !!$('chkSphereParallax')?.checked;
+  if (use3d && !sphereInvDepth512) {
+    await buildSphereAi3dModel();
+  } else {
+    sphereGlMeshDirty = true;
+    updateSphereButtons();
+    updateSphereStageDisplay();
+  }
 }
 
 function onSphereFovInput(val) {
@@ -4581,9 +4618,14 @@ async function startPhotosphere(mode) {
   for (const old of sphereShots) { if (old.blobUrl) URL.revokeObjectURL(old.blobUrl); }
   sphereShots = [];
   sphereEqCanvas = null;
+  sphereBgCanvas = null;
   sphereDepthCanvas = null;
+  sphereInvDepth512 = null;
+  sphereBgInvDepth512 = null;
   sphereInvDepth256 = null;
+  sphereValid256 = null;
   sphereSeamLabels256 = null;
+  sphereDepthSource = '';
   spherePendingMeta.clear();
   sphereViewMode = '360';
   curScreenMode = 4;
@@ -4714,26 +4756,35 @@ async function startPhotosphere(mode) {
 }
 
 async function runFullSpherePipeline() {
-  setSphereStatus(`Huber 3-DoF aligning ${sphereShots.length} photos...`, 91);
+  setSphereStatus(`Huber 3-DoF aligning ${sphereShots.length} photos...`, 86);
   await new Promise(r => setTimeout(r, 20));
   const alignInfo = alignSphereShots();
 
   if ($('chkSphereExpMatch')?.checked) {
-    setSphereStatus('Equalizing vignette & RGB exposure...', 94);
+    setSphereStatus('Equalizing vignette & RGB exposure...', 90);
     await new Promise(r => setTimeout(r, 15));
     equalizeSphereExposure();
   }
-  setSphereStatus('Computing Photometric Seam-Cut & 2-Band blend...', 97);
+  setSphereStatus('Computing Photometric Seam-Cut & 2-Band blend...', 94);
   await new Promise(r => setTimeout(r, 15));
   sphereViewMode = '360';
   sphereViewYaw = 0;
-  sphereViewPitch = 0.20;
+  sphereViewPitch = 0.16;
   sphereRunning = false;
+  sphereInvDepth512 = null;
+  sphereBgInvDepth512 = null;
+  sphereBgCanvas = null;
+  sphereDepthCanvas = null;
+  sphereDepthSource = '';
   stitchSpherePreview(false);
   updateSphereButtons();
   updateSphereStageDisplay();
-  const modeTag = $('chkSphereParallax')?.checked ? ' · 3D Depth' : '';
-  setSphereStatus(`Ready! ${sphereShots.length} shots · ${alignInfo}${modeTag}`, 100);
+
+  if ($('chkSphereParallax')?.checked && sphereEqCanvas) {
+    await buildSphereAi3dModel(alignInfo);
+  } else {
+    setSphereStatus(`Ready! ${sphereShots.length} shots · ${alignInfo}`, 100);
+  }
 }
 
 // ============================================================================
@@ -5716,24 +5767,14 @@ function stitchSphereToCanvas(eqW, eqH, reuseAux = false) {
 
   const yawSign = $('chkSphereFlipYaw')?.checked ? -1 : 1;
   const useExp = !!$('chkSphereExpMatch')?.checked;
-  const useParallax = !!$('chkSphereParallax')?.checked && n >= 2;
   const k1 = SPHERE_K1;
   const bases = sphereShots.map(s => {
     const a = getShotBaseAngles(s, yawSign);
     return sphereCamBasis3(a.yawDeg + (s.dYaw || 0), a.pitchDeg + (s.dPitch || 0), a.rollDeg + (s.dRoll || 0));
   });
 
-  // 1. Optional Path 2 Parallax Inverse-Depth Map (256x128)
-  let invD256 = null;
-  if (useParallax) {
-    invD256 = (reuseAux && sphereInvDepth256) ? sphereInvDepth256 : solveSphereInvDepth(bases, useExp);
-    sphereInvDepth256 = invD256;
-  } else if (!reuseAux) {
-    sphereInvDepth256 = null;
-    sphereDepthCanvas = null;
-  }
-
-  // 2. Photometric Minimum-Error Seam Labels (256x128)
+  // 1. Optional parallax depth (if already computed) + Photometric Minimum-Error Seam Labels (256x128)
+  const invD256 = (reuseAux && sphereInvDepth256) ? sphereInvDepth256 : null;
   let seam256 = null;
   if (n >= 2) {
     seam256 = (reuseAux && sphereSeamLabels256) ? sphereSeamLabels256 : computePhotometricSeams(bases, useExp, invD256);
@@ -5971,6 +6012,19 @@ function stitchSphereToCanvas(eqW, eqH, reuseAux = false) {
     }
   }
 
+  // Record 256x128 captured validity mask for AI Depth tangent cropping & 2-layer segmentation
+  if (!reuseAux && eqW >= 512) {
+    const vMask = new Uint8Array(sW * sH);
+    for (let sy = 0; sy < sH; sy++) {
+      const gy = Math.min(eqH - 1, Math.floor((sy + 0.5) / sH * eqH));
+      for (let sx = 0; sx < sW; sx++) {
+        const gx = Math.min(eqW - 1, Math.floor((sx + 0.5) / sW * eqW));
+        vMask[sy * sW + sx] = accW[gy * eqW + gx] > 0 ? 1 : 0;
+      }
+    }
+    sphereValid256 = vMask;
+  }
+
   ctx.putImageData(outImg, 0, 0);
   return c;
 }
@@ -5989,11 +6043,14 @@ function stitchSpherePreview(recalcExp = false) {
 
 async function restitchSpherePreview() {
   if (sphereShots.length === 0) return;
-  const use3d = !!$('chkSphereParallax')?.checked;
-  setSphereStatus(use3d ? 'Reconstructing 3D room depth mesh & photometric seams...' : 'Re-stitching photometric seams...', 65);
+  setSphereStatus('Re-stitching photometric seams...', 65);
   await new Promise(r => setTimeout(r, 15));
   stitchSpherePreview(true);
-  setSphereStatus(`Ready! ${sphereShots.length} shots${use3d ? ' · 3D Room Mesh ON (drag or tap Sway!)' : ''}`, 100);
+  if ($('chkSphereParallax')?.checked && sphereEqCanvas) {
+    await buildSphereAi3dModel();
+  } else {
+    setSphereStatus(`Restitched ${sphereShots.length} shots`, 100);
+  }
 }
 
 async function realignAndStitchSphere() {
@@ -6002,45 +6059,665 @@ async function realignAndStitchSphere() {
 }
 
 // ============================================================================
-// True 3D Textured Mesh WebGL Renderer with StackChan Head-Mounted Camera POV!
-// Renders a 160x80 (25,600-triangle) Z-buffered 3D mesh displaced by real MVS
-// inverse depth, moving the virtual eye along StackChan's rotating gimbal arm!
+// Local Browser AI Depth (Depth Anything V2 Small q8 via Transformers.js v3)
+// + 5-View Rectilinear Tangent Inference + 2-Layer Disoccluded Inpainting
 // ============================================================================
-function buildSphere3dMeshPositions() {
-  const mW = SPHERE_MESH_W, mH = SPHERE_MESH_H;
-  const vCount = (mW + 1) * (mH + 1);
-  const pos = new Float32Array(vCount * 3);
-  const use3d = !!$('chkSphereParallax')?.checked && !!sphereInvDepth256;
+function guidedFilter1Ch(guideGray, src, W, H, rad = 3, eps = 35.0) {
+  const np = W * H;
+  const meanI = boxBlur1Ch(guideGray, W, H, rad);
+  const meanP = boxBlur1Ch(src, W, H, rad);
+  const ii = new Float32Array(np), ip = new Float32Array(np);
+  for (let i = 0; i < np; i++) {
+    ii[i] = guideGray[i] * guideGray[i];
+    ip[i] = guideGray[i] * src[i];
+  }
+  const corrI = boxBlur1Ch(ii, W, H, rad);
+  const corrIp = boxBlur1Ch(ip, W, H, rad);
+  const a = new Float32Array(np), b = new Float32Array(np);
+  for (let i = 0; i < np; i++) {
+    const varI = Math.max(0, corrI[i] - meanI[i] * meanI[i]);
+    const covIp = corrIp[i] - meanI[i] * meanP[i];
+    a[i] = covIp / (varI + eps);
+    b[i] = meanP[i] - a[i] * meanI[i];
+  }
+  const meanA = boxBlur1Ch(a, W, H, rad);
+  const meanB = boxBlur1Ch(b, W, H, rad);
+  const out = new Float32Array(np);
+  for (let i = 0; i < np; i++) out[i] = meanA[i] * guideGray[i] + meanB[i];
+  return out;
+}
+
+async function getSphereAiDepthEstimator() {
+  if (sphereAiPipelinePromise) return sphereAiPipelinePromise;
+  sphereAiPipelinePromise = (async () => {
+    setSphereStatus('Loading Transformers.js AI engine...', 15);
+    const mod = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3');
+    sphereAiModule = mod;
+    if (mod.env) {
+      mod.env.allowLocalModels = false;
+      mod.env.useBrowserCache = true;
+    }
+    const progress_callback = (info) => {
+      if (!info) return;
+      if (info.status === 'progress' && typeof info.progress === 'number') {
+        const pct = Math.round(info.progress);
+        setSphereStatus(`Downloading Depth Anything V2 (~27MB cached)... ${pct}%`, Math.max(15, Math.min(88, pct)));
+      } else if (info.status === 'initiate') {
+        setSphereStatus('Preparing Depth Anything V2 Small (q8)...', 18);
+      }
+    };
+    const modelId = 'onnx-community/depth-anything-v2-small';
+    let useWebGpu = false;
+    try {
+      if (navigator.gpu) {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (adapter) useWebGpu = true;
+      }
+    } catch (_) {}
+
+    if (useWebGpu) {
+      try {
+        setSphereStatus('Initializing Depth Anything V2 (WebGPU)...', 25);
+        return await mod.pipeline('depth-estimation', modelId, { device: 'webgpu', dtype: 'q8', progress_callback });
+      } catch (e) {
+        console.warn('WebGPU Depth Anything fallback to WASM:', e);
+      }
+    }
+    setSphereStatus('Initializing Depth Anything V2 (WASM)...', 25);
+    return await mod.pipeline('depth-estimation', modelId, { device: 'wasm', dtype: 'q8', progress_callback });
+  })().catch((err) => {
+    sphereAiPipelinePromise = null;
+    throw err;
+  });
+  return sphereAiPipelinePromise;
+}
+
+// Render a clean rectilinear perspective crop from sphereEqCanvas (edge-extending any uncaptured void
+// so Depth Anything V2 sees a natural full-frame photo without dark grid artifacts!)
+function renderRectilinearCropFromEq(eqRgba, eqW, eqH, valid256, yawDeg, pitchDeg, cropW, cropH, hfovDeg = 94) {
+  const b = sphereCamBasis3(yawDeg, pitchDeg, 0);
+  const fPx = (cropW * 0.5) / Math.tan((hfovDeg * 0.5) * Math.PI / 180);
+  const c = document.createElement('canvas');
+  c.width = cropW; c.height = cropH;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  const img = ctx.createImageData(cropW, cropH);
+  const out = img.data;
+  const mask = new Uint8Array(cropW * cropH);
+  let validCount = 0;
+
+  // Precompute valid row bounds per equirectangular column (for smooth bottom/top clamp-to-edge extension!)
   const sW = 256, sH = 128;
+  const colMinY = new Int16Array(sW), colMaxY = new Int16Array(sW);
+  for (let x = 0; x < sW; x++) {
+    let mn = sH, mx = -1;
+    for (let y = 0; y < sH; y++) {
+      if (!valid256 || valid256[y * sW + x]) {
+        if (y < mn) mn = y;
+        if (y > mx) mx = y;
+      }
+    }
+    colMinY[x] = mn; colMaxY[x] = mx;
+  }
 
-  const sampleInvD = (u, v) => {
-    if (!use3d) return 0.3333; // uniform r = 3.0m sphere when 3D off
-    const fx = u * sW - 0.5, fy = v * sH - 0.5;
-    const x0 = ((Math.floor(fx) % sW) + sW) % sW, x1 = (x0 + 1) % sW;
-    const y0 = Math.max(0, Math.min(sH - 1, Math.floor(fy)));
-    const y1 = Math.max(0, Math.min(sH - 1, y0 + 1));
-    const tx = fx - Math.floor(fx), ty = Math.max(0, Math.min(1, fy - y0));
-    const a = sphereInvDepth256[y0 * sW + x0] * (1 - tx) + sphereInvDepth256[y0 * sW + x1] * tx;
-    const b = sphereInvDepth256[y1 * sW + x0] * (1 - tx) + sphereInvDepth256[y1 * sW + x1] * tx;
-    return Math.max(0.22, Math.min(3.80, a * (1 - ty) + b * ty));
-  };
+  for (let py = 0; py < cropH; py++) {
+    const cy = (cropH * 0.5 - (py + 0.5)) / fPx;
+    for (let px = 0; px < cropW; px++) {
+      const cx = ((px + 0.5) - cropW * 0.5) / fPx;
+      const invL = 1 / Math.hypot(cx, cy, 1);
+      const dx = (b.fx + cx * b.rx + cy * b.ux) * invL;
+      const dy = (b.fy + cx * b.ry + cy * b.uy) * invL;
+      const dz = (b.fz + cx * b.rz + cy * b.uz) * invL;
+      const lon = Math.atan2(dx, dz);
+      const lat = Math.asin(Math.max(-1, Math.min(1, dy)));
+      let uNorm = lon / (Math.PI * 2) + 0.5;
+      uNorm = uNorm - Math.floor(uNorm);
+      let vNorm = Math.max(0.001, Math.min(0.999, 0.5 - lat / Math.PI));
 
-  let p = 0;
-  for (let iy = 0; iy <= mH; iy++) {
-    const v = iy / mH;
-    // Clamp slightly off exact poles to avoid degenerate triangles
-    const lat = (0.5 - v) * (Math.PI * 0.996);
-    const cl = Math.cos(lat), sl = Math.sin(lat);
-    for (let ix = 0; ix <= mW; ix++) {
-      const u = ix / mW;
-      const lon = (u - 0.5) * Math.PI * 2;
-      const r = 1.0 / sampleInvD(u, v);
-      pos[p++] = r * cl * Math.sin(lon);
-      pos[p++] = r * sl;
-      pos[p++] = r * cl * Math.cos(lon);
+      const sx = Math.min(sW - 1, Math.floor(uNorm * sW));
+      const sy = Math.min(sH - 1, Math.floor(vNorm * sH));
+      const isVal = !valid256 || valid256[sy * sW + sx] > 0;
+      if (isVal) {
+        mask[py * cropW + px] = 1;
+        validCount++;
+      } else if (colMaxY[sx] > colMinY[sx] + 1) {
+        // Clamp 1 row inside the captured edge (avoids 1px dark border hairline!)
+        const clampedSy = Math.max(colMinY[sx] + 1, Math.min(colMaxY[sx] - 1, sy));
+        vNorm = (clampedSy + 0.5) / sH;
+      }
+
+      const ex = Math.min(eqW - 1, Math.floor(uNorm * eqW));
+      const ey = Math.min(eqH - 1, Math.floor(vNorm * eqH));
+      const srcP = (ey * eqW + ex) * 4;
+      const dstP = (py * cropW + px) * 4;
+      out[dstP]     = eqRgba[srcP];
+      out[dstP + 1] = eqRgba[srcP + 1];
+      out[dstP + 2] = eqRgba[srcP + 2];
+      out[dstP + 3] = 255;
     }
   }
-  return pos;
+  ctx.putImageData(img, 0, 0);
+  return { canvas: c, mask, validFrac: validCount / (cropW * cropH), basis: b, fPx, cropW, cropH };
+}
+
+// Build 2-Layer Disoccluded Scene from any sharp 512x256 inverse depth map (AI or MVS):
+// - Smooth far-background depth envelope (sphereBgInvDepth512)
+// - Clean background-only inpainted 1024x512 texture (sphereBgCanvas) -> ZERO dragged walls or holes!
+// - Turbo colorized depth visualization (sphereDepthCanvas)
+function buildSphere2LayerScene(invD512, sourceLabel) {
+  const dW = 512, dH = 256, np = dW * dH;
+  const eqW = sphereEqCanvas.width, eqH = sphereEqCanvas.height;
+  const eqCtx = sphereEqCanvas.getContext('2d', { willReadFrequently: true });
+  const eqData = eqCtx.getImageData(0, 0, eqW, eqH).data;
+
+  // Downsample equirectangular RGB to 512x256 for fast color-guided sharpening & background inpainting
+  const eq512 = new Float32Array(np * 3);
+  const gray512 = new Float32Array(np);
+  const val512 = new Uint8Array(np);
+  const sW = 256, sH = 128;
+  for (let y = 0; y < dH; y++) {
+    const ey = Math.min(eqH - 1, Math.floor((y + 0.5) / dH * eqH));
+    const sy = Math.min(sH - 1, Math.floor((y + 0.5) / dH * sH));
+    for (let x = 0; x < dW; x++) {
+      const ex = Math.min(eqW - 1, Math.floor((x + 0.5) / dW * eqW));
+      const sx = Math.min(sW - 1, Math.floor((x + 0.5) / dW * sW));
+      const p4 = (ey * eqW + ex) * 4;
+      const idx = y * dW + x, p3 = idx * 3;
+      const r = eqData[p4], g = eqData[p4 + 1], b = eqData[p4 + 2];
+      eq512[p3] = r; eq512[p3 + 1] = g; eq512[p3 + 2] = b;
+      gray512[idx] = 0.299 * r + 0.587 * g + 0.114 * b;
+      val512[idx] = (!sphereValid256 || sphereValid256[sy * sW + sx]) ? 1 : 0;
+    }
+  }
+
+  // 1. Color-guided edge snap at 512x256 so depth cliffs align pixel-for-pixel with object silhouettes!
+  const sharpD = guidedFilter1Ch(gray512, invD512, dW, dH, 3, 22.0);
+  for (let i = 0; i < np; i++) sharpD[i] = Math.max(0.22, Math.min(3.50, sharpD[i]));
+  sphereInvDepth512 = sharpD;
+  sphereDepthSource = sourceLabel;
+
+  // Also keep 256x128 copy for quick compatibility checks
+  const d256 = new Float32Array(sW * sH);
+  for (let y = 0; y < sH; y++) {
+    for (let x = 0; x < sW; x++) {
+      d256[y * sW + x] = sharpD[(y * 2) * dW + (x * 2)];
+    }
+  }
+  sphereInvDepth256 = d256;
+
+  // 2. Compute smooth Far-Room Background Depth Envelope (bgInvD):
+  //    Iterative min-envelope sinks foreground hills smoothly down to surrounding wall/TV depth!
+  let bgD = new Float32Array(np);
+  for (let i = 0; i < np; i++) bgD[i] = Math.min(sharpD[i], 1.15);
+  for (let it = 0; it < 5; it++) {
+    const bl = boxBlur1Ch(bgD, dW, dH, 10);
+    for (let i = 0; i < np; i++) bgD[i] = Math.min(bgD[i], bl[i]);
+  }
+  bgD = boxBlur1Ch(bgD, dW, dH, 8);
+  for (let i = 0; i < np; i++) bgD[i] = Math.max(0.22, Math.min(sharpD[i], bgD[i]));
+  sphereBgInvDepth512 = bgD;
+
+  // 3. Detect Foreground Silhouette Mask (pixels sitting cleanly in front of far background)
+  //    + dilate by 5px strictly for background inpainting so foreground edge colors NEVER leak onto the wall!
+  let fgMask = new Uint8Array(np);
+  for (let i = 0; i < np; i++) {
+    if (val512[i] && (sharpD[i] - bgD[i]) > 0.24) fgMask[i] = 1;
+  }
+  // Dilate 5px on 512x256
+  let fgDil = fgMask;
+  for (let d = 0; d < 5; d++) {
+    const nxt = new Uint8Array(np);
+    for (let y = 0; y < dH; y++) {
+      const r = y * dW, rU = (y > 0 ? y - 1 : 0) * dW, rD = (y < dH - 1 ? y + 1 : dH - 1) * dW;
+      for (let x = 0; x < dW; x++) {
+        const xL = x === 0 ? dW - 1 : x - 1, xR = x === dW - 1 ? 0 : x + 1;
+        if (fgDil[r + x] || fgDil[r + xL] || fgDil[r + xR] || fgDil[rU + x] || fgDil[rD + x]) nxt[r + x] = 1;
+      }
+    }
+    fgDil = nxt;
+  }
+
+  // 4. Multi-scale Background-Only Pull-Push Inpainting (512x256 -> upsampled to 1024x512 sphereBgCanvas)!
+  //    Strictly pulls colors from non-foreground (!fgDil) pixels so TV, walls & fireplace continue seamlessly behind objects!
+  const bgKnown = new Uint8Array(np);
+  const bgRgb = new Float32Array(np * 3);
+  const bgW = new Float32Array(np);
+  for (let i = 0; i < np; i++) {
+    const p3 = i * 3;
+    if (val512[i] && !fgDil[i]) {
+      bgKnown[i] = 1;
+      bgW[i] = 1.0;
+      bgRgb[p3] = eq512[p3]; bgRgb[p3 + 1] = eq512[p3 + 1]; bgRgb[p3 + 2] = eq512[p3 + 2];
+    }
+  }
+  const prod = new Float32Array(np * 3);
+  for (const radF of [3, 6, 12, 22, 14, 7, 3]) {
+    for (let i = 0; i < np; i++) {
+      const w = bgW[i], p3 = i * 3;
+      prod[p3] = bgRgb[p3] * w; prod[p3 + 1] = bgRgb[p3 + 1] * w; prod[p3 + 2] = bgRgb[p3 + 2] * w;
+    }
+    const num = boxBlur3Ch(prod, dW, dH, radF);
+    const den = boxBlur1Ch(bgW, dW, dH, radF);
+    for (let i = 0; i < np; i++) {
+      if (!bgKnown[i] && den[i] > 1e-4) {
+        const inv = 1 / den[i], p3 = i * 3;
+        bgRgb[p3] = num[p3] * inv; bgRgb[p3 + 1] = num[p3 + 1] * inv; bgRgb[p3 + 2] = num[p3 + 2] * inv;
+        bgW[i] = Math.min(1.0, bgW[i] + 0.55);
+      }
+    }
+  }
+
+  // Render crisp 1024x512 Layer 0 Background Canvas: keep original 1024x512 on known background, inpainted fill behind FG!
+  const bgC = document.createElement('canvas');
+  bgC.width = eqW; bgC.height = eqH;
+  const bgCtx = bgC.getContext('2d');
+  const bgImg = bgCtx.createImageData(eqW, eqH);
+  const bgOut = bgImg.data;
+  for (let y = 0; y < eqH; y++) {
+    const dy = Math.min(dH - 1, Math.floor((y + 0.5) / eqH * dH));
+    for (let x = 0; x < eqW; x++) {
+      const dx = Math.min(dW - 1, Math.floor((x + 0.5) / eqW * dW));
+      const dIdx = dy * dW + dx;
+      const p4 = (y * eqW + x) * 4;
+      if (val512[dIdx] && fgDil[dIdx] && bgW[dIdx] > 0) {
+        const p3 = dIdx * 3;
+        bgOut[p4]     = Math.max(0, Math.min(255, Math.round(bgRgb[p3])));
+        bgOut[p4 + 1] = Math.max(0, Math.min(255, Math.round(bgRgb[p3 + 1])));
+        bgOut[p4 + 2] = Math.max(0, Math.min(255, Math.round(bgRgb[p3 + 2])));
+        bgOut[p4 + 3] = 255;
+      } else {
+        bgOut[p4]     = eqData[p4];
+        bgOut[p4 + 1] = eqData[p4 + 1];
+        bgOut[p4 + 2] = eqData[p4 + 2];
+        bgOut[p4 + 3] = 255;
+      }
+    }
+  }
+  bgCtx.putImageData(bgImg, 0, 0);
+  sphereBgCanvas = bgC;
+  sphereGlBgTexDirty = true;
+
+  // 5. Render Turbo-colorized 512x256 Depth Map visualization
+  const dc = document.createElement('canvas');
+  dc.width = dW; dc.height = dH;
+  const dctx = dc.getContext('2d');
+  const dImg = dctx.createImageData(dW, dH);
+  for (let i = 0; i < np; i++) {
+    const p = i * 4;
+    if (!val512[i]) {
+      dImg.data[p] = 12; dImg.data[p + 1] = 16; dImg.data[p + 2] = 28; dImg.data[p + 3] = 255;
+      continue;
+    }
+    const t = Math.max(0, Math.min(1, (sharpD[i] - 0.24) / 2.4));
+    dImg.data[p]     = Math.round(Math.max(0, Math.min(1, 1.5 - Math.abs(4 * t - 3))) * 255);
+    dImg.data[p + 1] = Math.round(Math.max(0, Math.min(1, 1.5 - Math.abs(4 * t - 2))) * 255);
+    dImg.data[p + 2] = Math.round(Math.max(0, Math.min(1, 1.5 - Math.abs(4 * t - 1))) * 255);
+    dImg.data[p + 3] = 255;
+  }
+  dctx.putImageData(dImg, 0, 0);
+  sphereDepthCanvas = dc;
+  sphereGlDepthDirty = true;
+  sphereGlMeshDirty = true;
+}
+
+// Run Depth Anything V2 Small on 5 overlapping rectilinear tangent views, globally align their
+// affine scales, fuse into a seamless 512x256 depth map, and build the 2-layer disoccluded 3D scene!
+async function buildSphereAi3dModel(alignInfo = '') {
+  if (!sphereEqCanvas || sphereAiBusy) return;
+  sphereAiBusy = true;
+  try {
+    const estimator = await getSphereAiDepthEstimator();
+    const RawImage = sphereAiModule.RawImage;
+    const eqW = sphereEqCanvas.width, eqH = sphereEqCanvas.height;
+    const eqRgba = sphereEqCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, eqW, eqH).data;
+
+    // 5 overlapping rectilinear 94° views covering horizontal dome + overhead ceiling
+    const viewSpecs = [
+      { yaw: -92, pitch: 12 },
+      { yaw: -32, pitch: 12 },
+      { yaw:  32, pitch: 12 },
+      { yaw:  92, pitch: 12 },
+      { yaw:   0, pitch: 60 },
+    ];
+    const activeViews = [];
+    for (const vs of viewSpecs) {
+      const crop = renderRectilinearCropFromEq(eqRgba, eqW, eqH, sphereValid256, vs.yaw, vs.pitch, 320, 256, 94);
+      if (crop.validFrac >= 0.16) activeViews.push({ ...vs, ...crop });
+    }
+    if (activeViews.length === 0) throw new Error('No valid views for AI depth');
+
+    const vMaps = [];
+    for (let vi = 0; vi < activeViews.length; vi++) {
+      const vw = activeViews[vi];
+      setSphereStatus(`AI Depth Anything V2: view ${vi + 1}/${activeViews.length}...`, 35 + Math.round((vi / activeViews.length) * 52));
+      await new Promise(r => setTimeout(r, 15));
+      const rawImg = RawImage.fromCanvas(vw.canvas);
+      const out = await estimator(rawImg);
+      const tensor = out.predicted_depth;
+      const tData = tensor.data;
+      const dims = tensor.dims;
+      const th = dims.length === 3 ? dims[1] : dims[0];
+      const tw = dims.length === 3 ? dims[2] : dims[1];
+
+      // Normalize raw disparity tensor to [0..1] using valid region 2nd..98th percentile
+      const vals = [];
+      for (let y = 0; y < th; y += 2) {
+        const my = Math.min(vw.cropH - 1, Math.floor((y + 0.5) / th * vw.cropH));
+        for (let x = 0; x < tw; x += 2) {
+          const mx = Math.min(vw.cropW - 1, Math.floor((x + 0.5) / tw * vw.cropW));
+          if (vw.mask[my * vw.cropW + mx]) vals.push(tData[y * tw + x]);
+        }
+      }
+      vals.sort((a, b) => a - b);
+      const p02 = vals[Math.floor(vals.length * 0.02)] || 0;
+      const p98 = vals[Math.floor(vals.length * 0.98)] || 1;
+      const invSpan = 1 / Math.max(p98 - p02, 1e-4);
+      const norm = new Float32Array(tw * th);
+      for (let i = 0; i < norm.length; i++) norm[i] = Math.max(-0.1, Math.min(1.15, (tData[i] - p02) * invSpan));
+      vMaps.push({ ...vw, tw, th, norm });
+    }
+
+    setSphereStatus('Aligning 360° AI depth & inpainting 2-layer background...', 92);
+    await new Promise(r => setTimeout(r, 15));
+
+    // Project all views onto 256x128 to align affine (scale_k, shift_k) across overlapping views!
+    const K = vMaps.length;
+    const sW = 256, sH = 128, np256 = sW * sH;
+    const vProj = new Array(K), vWgt = new Array(K);
+    const cosLon2 = new Float32Array(sW), sinLon2 = new Float32Array(sW);
+    for (let x = 0; x < sW; x++) { const lon = ((x + 0.5) / sW - 0.5) * Math.PI * 2; cosLon2[x] = Math.cos(lon); sinLon2[x] = Math.sin(lon); }
+    const cosLat2 = new Float32Array(sH), sinLat2 = new Float32Array(sH);
+    for (let y = 0; y < sH; y++) { const lat = (0.5 - (y + 0.5) / sH) * Math.PI; cosLat2[y] = Math.cos(lat); sinLat2[y] = Math.sin(lat); }
+
+    const sampleMap = (vm, uCrop, vCrop) => {
+      const fx = (uCrop / vm.cropW) * vm.tw - 0.5;
+      const fy = (vCrop / vm.cropH) * vm.th - 0.5;
+      const x0 = Math.max(0, Math.min(vm.tw - 2, Math.floor(fx)));
+      const y0 = Math.max(0, Math.min(vm.th - 2, Math.floor(fy)));
+      const tx = Math.max(0, Math.min(1, fx - x0));
+      const ty = Math.max(0, Math.min(1, fy - y0));
+      const i00 = y0 * vm.tw + x0;
+      return (vm.norm[i00] * (1 - tx) + vm.norm[i00 + 1] * tx) * (1 - ty) +
+             (vm.norm[i00 + vm.tw] * (1 - tx) + vm.norm[i00 + vm.tw + 1] * tx) * ty;
+    };
+
+    for (let k = 0; k < K; k++) {
+      const vm = vMaps[k], b = vm.basis;
+      const pr = new Float32Array(np256), wg = new Float32Array(np256);
+      for (let y = 0; y < sH; y++) {
+        const cl = cosLat2[y], sl = sinLat2[y], row = y * sW;
+        for (let x = 0; x < sW; x++) {
+          const idx = row + x;
+          if (sphereValid256 && !sphereValid256[idx]) continue;
+          const dx = cl * sinLon2[x], dy = sl, dz = cl * cosLon2[x];
+          const cz = dx * b.fx + dy * b.fy + dz * b.fz;
+          if (cz <= 0.35) continue;
+          const u = vm.cropW * 0.5 + vm.fPx * ((dx * b.rx + dy * b.ry + dz * b.rz) / cz);
+          const v = vm.cropH * 0.5 - vm.fPx * ((dx * b.ux + dy * b.uy + dz * b.uz) / cz);
+          if (u < 4 || u >= vm.cropW - 4 || v < 4 || v >= vm.cropH - 4) continue;
+          const ex = 1 - Math.abs(u - vm.cropW * 0.5) / (vm.cropW * 0.5);
+          const ey = 1 - Math.abs(v - vm.cropH * 0.5) / (vm.cropH * 0.5);
+          pr[idx] = sampleMap(vm, u, v);
+          wg[idx] = ex * ey * ex * ey + 1e-3;
+        }
+      }
+      vProj[k] = pr; vWgt[k] = wg;
+    }
+
+    // Globally align affine scale & shift across the K overlapping depth views (iterative Gauss-Seidel!)
+    const scK = new Float64Array(K).fill(1.0);
+    const shK = new Float64Array(K).fill(0.0);
+    for (let it = 0; it < 20; it++) {
+      for (let k = 0; k < K; k++) {
+        let sXX = 0.25, sX = 0, s1 = 0.25, sXY = 0.25, sY = 0; // gentle anchor toward (1, 0)
+        for (let j = 0; j < K; j++) {
+          if (j === k) continue;
+          for (let i = 0; i < np256; i += 2) {
+            if (vWgt[k][i] > 0.02 && vWgt[j][i] > 0.02) {
+              const xVal = vProj[k][i];
+              const yTgt = scK[j] * vProj[j][i] + shK[j];
+              const w = Math.min(vWgt[k][i], vWgt[j][i]);
+              sXX += w * xVal * xVal; sX += w * xVal; s1 += w;
+              sXY += w * xVal * yTgt; sY += w * yTgt;
+            }
+          }
+        }
+        const det = sXX * s1 - sX * sX;
+        if (det > 1e-5) {
+          scK[k] = Math.max(0.55, Math.min(1.65, (sXY * s1 - sX * sY) / det));
+          shK[k] = Math.max(-0.45, Math.min(0.45, (sXX * sY - sX * sXY) / det));
+        }
+      }
+      // Re-center mean scale=1, shift=0
+      let mSc = 0, mSh = 0;
+      for (let k = 0; k < K; k++) { mSc += scK[k]; mSh += shK[k]; }
+      mSc /= K; mSh /= K;
+      for (let k = 0; k < K; k++) { scK[k] /= mSc; shK[k] = (shK[k] - mSh) / mSc; }
+    }
+
+    // Fuse aligned views directly onto sharp 512x256 inverse-depth map!
+    const dW = 512, dH = 256, np512 = dW * dH;
+    const accD = new Float32Array(np512), accW = new Float32Array(np512);
+    const cosLon5 = new Float32Array(dW), sinLon5 = new Float32Array(dW);
+    for (let x = 0; x < dW; x++) { const lon = ((x + 0.5) / dW - 0.5) * Math.PI * 2; cosLon5[x] = Math.cos(lon); sinLon5[x] = Math.sin(lon); }
+    const cosLat5 = new Float32Array(dH), sinLat5 = new Float32Array(dH);
+    for (let y = 0; y < dH; y++) { const lat = (0.5 - (y + 0.5) / dH) * Math.PI; cosLat5[y] = Math.cos(lat); sinLat5[y] = Math.sin(lat); }
+
+    for (let k = 0; k < K; k++) {
+      const vm = vMaps[k], b = vm.basis, sc = scK[k], sh = shK[k];
+      for (let y = 0; y < dH; y++) {
+        const cl = cosLat5[y], sl = sinLat5[y], row = y * dW;
+        for (let x = 0; x < dW; x++) {
+          const dx = cl * sinLon5[x], dy = sl, dz = cl * cosLon5[x];
+          const cz = dx * b.fx + dy * b.fy + dz * b.fz;
+          if (cz <= 0.35) continue;
+          const u = vm.cropW * 0.5 + vm.fPx * ((dx * b.rx + dy * b.ry + dz * b.rz) / cz);
+          const v = vm.cropH * 0.5 - vm.fPx * ((dx * b.ux + dy * b.uy + dz * b.uz) / cz);
+          if (u < 2 || u >= vm.cropW - 2 || v < 2 || v >= vm.cropH - 2) continue;
+          const ex = 1 - Math.abs(u - vm.cropW * 0.5) / (vm.cropW * 0.5);
+          const ey = 1 - Math.abs(v - vm.cropH * 0.5) / (vm.cropH * 0.5);
+          const w = ex * ey * ex * ey + 1e-4;
+          const val = sc * sampleMap(vm, u, v) + sh;
+          accD[row + x] += val * w;
+          accW[row + x] += w;
+        }
+      }
+    }
+
+    // Calibrate global disparity range to physical room inverse depth:
+    // 3rd percentile (far walls/ceiling) -> 0.26 m^-1 (~3.8m), 98th percentile (close foreground) -> 2.75 m^-1 (~0.36m)
+    const fused = new Float32Array(np512);
+    const sampleVals = [];
+    for (let y = 0; y < dH; y++) {
+      const sy = Math.min(sH - 1, y >> 1);
+      for (let x = 0; x < dW; x++) {
+        const idx = y * dW + x;
+        const val = accW[idx] > 0 ? (accD[idx] / accW[idx]) : 0;
+        fused[idx] = val;
+        if (accW[idx] > 0 && (!sphereValid256 || sphereValid256[sy * sW + (x >> 1)]) && ((x & 1) === 0) && ((y & 1) === 0)) {
+          sampleVals.push(val);
+        }
+      }
+    }
+    sampleVals.sort((a, b) => a - b);
+    const dLow = sampleVals[Math.floor(sampleVals.length * 0.03)] ?? 0;
+    const dHigh = sampleVals[Math.floor(sampleVals.length * 0.98)] ?? 1;
+    const invRng = 1 / Math.max(dHigh - dLow, 1e-4);
+    const invD512 = new Float32Array(np512);
+    for (let i = 0; i < np512; i++) {
+      if (accW[i] > 0) {
+        const t = Math.max(0, Math.min(1.12, (fused[i] - dLow) * invRng));
+        // Gentle gamma 1.15 emphasizes foreground separation while keeping walls super flat!
+        invD512[i] = 0.26 + 2.49 * Math.pow(Math.max(0, t), 1.15);
+      } else {
+        invD512[i] = 0.30;
+      }
+    }
+
+    buildSphere2LayerScene(invD512, 'AI');
+    updateSphereButtons();
+    updateSphereStageDisplay();
+    const extra = alignInfo ? ` · ${alignInfo}` : '';
+    setSphereStatus(`AI 3D Ready! ${sphereShots.length} shots${extra} · Drag, Sway, or ✨ Splats`, 100);
+  } catch (err) {
+    console.warn('AI Depth failed, falling back to local MVS 3D:', err);
+    setSphereStatus(`AI Depth unavailable (${err.message}) — using local MVS 3D...`, 75);
+    await new Promise(r => setTimeout(r, 20));
+    const yawSign = $('chkSphereFlipYaw')?.checked ? -1 : 1;
+    const useExp = !!$('chkSphereExpMatch')?.checked;
+    const bases = sphereShots.map(s => {
+      const a = getShotBaseAngles(s, yawSign);
+      return sphereCamBasis3(a.yawDeg + (s.dYaw || 0), a.pitchDeg + (s.dPitch || 0), a.rollDeg + (s.dRoll || 0));
+    });
+    const mvs256 = solveSphereInvDepth(bases, useExp);
+    const mvs512 = new Float32Array(512 * 256);
+    for (let y = 0; y < 256; y++) {
+      const sy = Math.min(127, y >> 1);
+      for (let x = 0; x < 512; x++) mvs512[y * 512 + x] = mvs256[sy * 256 + (x >> 1)];
+    }
+    buildSphere2LayerScene(mvs512, 'MVS');
+    updateSphereButtons();
+    updateSphereStageDisplay();
+    setSphereStatus(`MVS 3D Ready! ${sphereShots.length} shots (offline fallback)`, 100);
+  } finally {
+    sphereAiBusy = false;
+  }
+}
+
+// ============================================================================
+// True 2-Layer Disoccluded WebGL 3D Renderer (StackChan Head POV + Splats!)
+//   Layer 0: Smooth Far-Room Shell (160x80) textured with Inpainted Background
+//   Layer 1: Depth-Cut Sharp Foreground Mesh (240x120, cliff tris DELETED!)
+//            + Soft Gaussian Rim Splats along cut silhouettes (ZERO dragged walls!)
+//   Pure Splats Mode ('splats'): Full overlapping 3D Gaussian Splat cloud!
+// ============================================================================
+function sampleGrid512(arr, u, v) {
+  const sW = 512, sH = 256;
+  const fx = u * sW - 0.5, fy = v * sH - 0.5;
+  const x0 = ((Math.floor(fx) % sW) + sW) % sW, x1 = (x0 + 1) % sW;
+  const y0 = Math.max(0, Math.min(sH - 1, Math.floor(fy)));
+  const y1 = Math.max(0, Math.min(sH - 1, y0 + 1));
+  const tx = fx - Math.floor(fx), ty = Math.max(0, Math.min(1, fy - y0));
+  const a = arr[y0 * sW + x0] * (1 - tx) + arr[y0 * sW + x1] * tx;
+  const b = arr[y1 * sW + x0] * (1 - tx) + arr[y1 * sW + x1] * tx;
+  return a * (1 - ty) + b * ty;
+}
+
+function buildSphere2LayerGeometry() {
+  const use3d = !!$('chkSphereParallax')?.checked && !!sphereInvDepth512;
+
+  // --- Layer 0: Smooth Far-Room Background Shell (160x80), pushed +1.5% behind Layer 1 ---
+  const bW = SPHERE_BG_W, bH = SPHERE_BG_H;
+  const bgPos = new Float32Array((bW + 1) * (bH + 1) * 3);
+  let bp = 0;
+  for (let iy = 0; iy <= bH; iy++) {
+    const v = iy / bH;
+    const lat = (0.5 - v) * (Math.PI * 0.996);
+    const cl = Math.cos(lat), sl = Math.sin(lat);
+    for (let ix = 0; ix <= bW; ix++) {
+      const u = ix / bW;
+      const lon = (u - 0.5) * Math.PI * 2;
+      const invD = (use3d && sphereBgInvDepth512) ? Math.max(0.22, Math.min(3.5, sampleGrid512(sphereBgInvDepth512, u, v))) : 0.3333;
+      const r = (1.0 / invD) * (use3d ? 1.018 : 1.0);
+      bgPos[bp++] = r * cl * Math.sin(lon);
+      bgPos[bp++] = r * sl;
+      bgPos[bp++] = r * cl * Math.cos(lon);
+    }
+  }
+
+  // --- Layer 1: High-Res Depth-Cut Foreground Surface (240x120) — cliff triangles OMITTED! ---
+  const fW = SPHERE_FG_W, fH = SPHERE_FG_H;
+  const stride = fW + 1;
+  const vCount = (fW + 1) * (fH + 1);
+  const fgPos = new Float32Array(vCount * 3);
+  const fgR = new Float32Array(vCount);
+  const fgInvD = new Float32Array(vCount);
+  const fgVal = new Uint8Array(vCount);
+  const vW = 256, vH = 128;
+
+  for (let iy = 0; iy <= fH; iy++) {
+    const v = iy / fH;
+    const lat = (0.5 - v) * (Math.PI * 0.996);
+    const cl = Math.cos(lat), sl = Math.sin(lat);
+    const vy = Math.min(vH - 1, Math.floor(v * vH));
+    for (let ix = 0; ix <= fW; ix++) {
+      const u = ix / fW;
+      const lon = (u - 0.5) * Math.PI * 2;
+      const idx = iy * stride + ix;
+      const invD = use3d ? Math.max(0.22, Math.min(3.5, sampleGrid512(sphereInvDepth512, u, v))) : 0.3333;
+      const r = 1.0 / invD;
+      fgInvD[idx] = invD;
+      fgR[idx] = r;
+      fgPos[idx * 3]     = r * cl * Math.sin(lon);
+      fgPos[idx * 3 + 1] = r * sl;
+      fgPos[idx * 3 + 2] = r * cl * Math.cos(lon);
+      const vx = Math.min(vW - 1, Math.floor(u * vW));
+      fgVal[idx] = (!sphereValid256 || sphereValid256[vy * vW + vx]) ? 1 : 0;
+    }
+  }
+
+  // Emit ONLY smooth continuous triangles — DELETE every triangle crossing a depth cliff!
+  const fgIdxList = [];
+  const isRimVert = new Uint8Array(vCount);
+  const tryEmitTri = (a, b, c) => {
+    if (!use3d) {
+      fgIdxList.push(a, b, c);
+      return;
+    }
+    if (!fgVal[a] && !fgVal[b] && !fgVal[c]) return;
+    const rA = fgR[a], rB = fgR[b], rC = fgR[c];
+    const rMin = Math.min(rA, rB, rC), rMax = Math.max(rA, rB, rC);
+    const dMin = Math.min(fgInvD[a], fgInvD[b], fgInvD[c]);
+    const dMax = Math.max(fgInvD[a], fgInvD[b], fgInvD[c]);
+    // Depth cliff test: if triangle spans a foreground-to-background jump, CUT IT (zero wall drag!)
+    if ((rMax / rMin) > 1.24 || (dMax - dMin) > 0.28) {
+      // Mark the NEARER (foreground) vertices on the cut edge for soft antialiased rim splats!
+      if (rA < rMin * 1.12 && fgVal[a]) isRimVert[a] = 1;
+      if (rB < rMin * 1.12 && fgVal[b]) isRimVert[b] = 1;
+      if (rC < rMin * 1.12 && fgVal[c]) isRimVert[c] = 1;
+      return;
+    }
+    fgIdxList.push(a, b, c);
+  };
+
+  for (let iy = 0; iy < fH; iy++) {
+    for (let ix = 0; ix < fW; ix++) {
+      const a = iy * stride + ix;
+      const b = a + 1;
+      const c = a + stride;
+      const d = c + 1;
+      tryEmitTri(a, c, b);
+      tryEmitTri(b, c, d);
+    }
+  }
+
+  // Build interleaved [x, y, z, u, v, worldRad] buffers for:
+  // (a) Soft antialiased Rim Splats along detached foreground edges
+  // (b) Full overlapping 3D Gaussian Splat Cloud for '✨ Splats' mode!
+  const angStep = (Math.PI * 2) / fW;
+  const rimArr = [];
+  const fullArr = [];
+  for (let iy = 0; iy <= fH; iy++) {
+    const v = iy / fH;
+    for (let ix = 0; ix < fW; ix++) {
+      const idx = iy * stride + ix;
+      if (!fgVal[idx]) continue;
+      const u = ix / fW;
+      const x = fgPos[idx * 3], y = fgPos[idx * 3 + 1], z = fgPos[idx * 3 + 2];
+      const wSize = fgR[idx] * angStep * 2.25; // overlapping solid world-space splat diameter!
+      fullArr.push(x, y, z, u, v, wSize);
+      if (use3d && isRimVert[idx]) {
+        rimArr.push(x, y, z, u, v, fgR[idx] * angStep * 1.65);
+      }
+    }
+  }
+
+  return {
+    bgPos,
+    fgPos,
+    fgIdxs: new Uint16Array(fgIdxList),
+    rimSplats: new Float32Array(rimArr),
+    fullSplats: new Float32Array(fullArr),
+  };
 }
 
 function initSphereWebGl() {
@@ -6070,7 +6747,7 @@ function initSphereWebGl() {
     `precision highp float; varying vec2 vUv; uniform sampler2D uTex; void main(){ gl_FragColor = texture2D(uTex, vec2(vUv.x, 1.0 - vUv.y)); }`
   );
 
-  // Program 2: Real Z-Buffered 3D Perspective Mesh Renderer with StackChan Head-POV Camera!
+  // Program 2: Z-Buffered 3D Perspective Mesh (used for both Layer 0 Background & Layer 1 Depth-Cut Foreground!)
   const meshProg = link(
     `attribute vec3 aPos;
      attribute vec2 aUv;
@@ -6092,46 +6769,69 @@ function initSphereWebGl() {
        gl_FragColor = texture2D(uTex, vec2(vUv.x, clamp(vUv.y, 0.001, 0.999)));
      }`
   );
-  if (!quadProg || !meshProg) return false;
 
-  // Quad vertex buffer
+  // Program 3: 3D Gaussian Splat Renderer (for antialiased foreground rims & Pure 3D Splats mode!)
+  const splatProg = link(
+    `attribute vec3 aPos;
+     attribute vec2 aUv;
+     attribute float aSize;
+     varying vec2 vUv;
+     uniform vec3 uEye, uCamF, uCamR, uCamU;
+     uniform vec2 uProj;
+     uniform float uFocalPx;
+     void main() {
+       vUv = aUv;
+       vec3 rel = aPos - uEye;
+       float cx = dot(rel, uCamR);
+       float cy = dot(rel, uCamU);
+       float cz = dot(rel, uCamF);
+       gl_Position = vec4(cx * uProj.x, cy * uProj.y, 1.0062696 * cz - 0.1003135, cz);
+       gl_PointSize = clamp((aSize * uFocalPx) / max(cz, 0.08), 2.0, 42.0);
+     }`,
+    `precision highp float;
+     varying vec2 vUv;
+     uniform sampler2D uTex;
+     void main() {
+       vec2 d = gl_PointCoord * 2.0 - 1.0;
+       float r2 = dot(d, d);
+       if (r2 > 1.0) discard;
+       float alpha = exp(-2.8 * r2);
+       vec3 col = texture2D(uTex, vec2(vUv.x, clamp(vUv.y, 0.001, 0.999))).rgb;
+       gl_FragColor = vec4(col, alpha);
+     }`
+  );
+  if (!quadProg || !meshProg || !splatProg) return false;
+
   const qBuf = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, qBuf);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
 
-  // Static UV & Index buffers for 160x80 3D room mesh
-  const mW = SPHERE_MESH_W, mH = SPHERE_MESH_H;
-  const uvs = new Float32Array((mW + 1) * (mH + 1) * 2);
-  let up = 0;
-  for (let iy = 0; iy <= mH; iy++) {
-    const v = iy / mH;
-    for (let ix = 0; ix <= mW; ix++) {
-      uvs[up++] = ix / mW;
-      uvs[up++] = v;
+  const makeGridUv = (mW, mH) => {
+    const uvs = new Float32Array((mW + 1) * (mH + 1) * 2);
+    let up = 0;
+    for (let iy = 0; iy <= mH; iy++) {
+      const v = iy / mH;
+      for (let ix = 0; ix <= mW; ix++) { uvs[up++] = ix / mW; uvs[up++] = v; }
+    }
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, uvs, gl.STATIC_DRAW);
+    return buf;
+  };
+
+  // Layer 0 static full index buffer
+  const bgIdxs = new Uint16Array(SPHERE_BG_W * SPHERE_BG_H * 6);
+  let ip = 0, bStride = SPHERE_BG_W + 1;
+  for (let iy = 0; iy < SPHERE_BG_H; iy++) {
+    for (let ix = 0; ix < SPHERE_BG_W; ix++) {
+      const a = iy * bStride + ix, b = a + 1, c = a + bStride, d = c + 1;
+      bgIdxs[ip++] = a; bgIdxs[ip++] = c; bgIdxs[ip++] = b;
+      bgIdxs[ip++] = b; bgIdxs[ip++] = c; bgIdxs[ip++] = d;
     }
   }
-  const uvBuf = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, uvBuf);
-  gl.bufferData(gl.ARRAY_BUFFER, uvs, gl.STATIC_DRAW);
-
-  const idxs = new Uint16Array(mW * mH * 6);
-  let ip = 0;
-  const stride = mW + 1;
-  for (let iy = 0; iy < mH; iy++) {
-    for (let ix = 0; ix < mW; ix++) {
-      const a = iy * stride + ix;
-      const b = a + 1;
-      const c = a + stride;
-      const d = c + 1;
-      idxs[ip++] = a; idxs[ip++] = c; idxs[ip++] = b;
-      idxs[ip++] = b; idxs[ip++] = c; idxs[ip++] = d;
-    }
-  }
-  const idxBuf = gl.createBuffer();
-  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
-  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idxs, gl.STATIC_DRAW);
-
-  const posBuf = gl.createBuffer();
+  const bgIdxBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, bgIdxBuf);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, bgIdxs, gl.STATIC_DRAW);
 
   const mkTex = () => {
     const t = gl.createTexture();
@@ -6146,12 +6846,19 @@ function initSphereWebGl() {
   sphereGl = gl;
   sphereGlQuadProg = quadProg;
   sphereGlMeshProg = meshProg;
+  sphereGlSplatProg = splatProg;
   sphereGlQuadBuf = qBuf;
-  sphereGlMeshPosBuf = posBuf;
-  sphereGlMeshUvBuf = uvBuf;
-  sphereGlMeshIdxBuf = idxBuf;
-  sphereGlMeshIdxCount = idxs.length;
+  sphereGlBgPosBuf = gl.createBuffer();
+  sphereGlBgUvBuf = makeGridUv(SPHERE_BG_W, SPHERE_BG_H);
+  sphereGlBgIdxBuf = bgIdxBuf;
+  sphereGlBgIdxCount = bgIdxs.length;
+  sphereGlFgPosBuf = gl.createBuffer();
+  sphereGlFgUvBuf = makeGridUv(SPHERE_FG_W, SPHERE_FG_H);
+  sphereGlFgIdxBuf = gl.createBuffer();
+  sphereGlRimSplatBuf = gl.createBuffer();
+  sphereGlFullSplatBuf = gl.createBuffer();
   sphereGlTex = mkTex();
+  sphereGlBgTex = mkTex();
   sphereGlDepthTex = mkTex();
   sphereGlMeshDirty = true;
   return true;
@@ -6180,6 +6887,11 @@ function renderSphereViewer() {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sphereEqCanvas);
       sphereGlTexDirty = false;
     }
+    if (sphereGlBgTexDirty && sphereBgCanvas) {
+      gl.bindTexture(gl.TEXTURE_2D, sphereGlBgTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sphereBgCanvas);
+      sphereGlBgTexDirty = false;
+    }
     if (sphereGlDepthDirty && sphereDepthCanvas) {
       gl.bindTexture(gl.TEXTURE_2D, sphereGlDepthTex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sphereDepthCanvas);
@@ -6189,9 +6901,9 @@ function renderSphereViewer() {
     // 2D Flat or Turbo Depth Map mode
     if (sphereViewMode === 'flat' || (sphereViewMode === 'depth' && sphereDepthCanvas)) {
       gl.disable(gl.DEPTH_TEST);
-      const meshUvLoc = gl.getAttribLocation(sphereGlMeshProg, 'aUv');
+      gl.disable(gl.BLEND);
       const aPos = gl.getAttribLocation(sphereGlQuadProg, 'aPos');
-      if (meshUvLoc >= 0 && meshUvLoc !== aPos) gl.disableVertexAttribArray(meshUvLoc);
+      for (let loc = 0; loc < 3; loc++) if (loc !== aPos) gl.disableVertexAttribArray(loc);
       gl.useProgram(sphereGlQuadProg);
       gl.bindTexture(gl.TEXTURE_2D, sphereViewMode === 'depth' ? sphereGlDepthTex : sphereGlTex);
       gl.uniform1i(gl.getUniformLocation(sphereGlQuadProg, 'uTex'), 0);
@@ -6202,29 +6914,24 @@ function renderSphereViewer() {
       return;
     }
 
-    // 3D Textured Mesh Mode ('360' = StackChan Head POV, 'sway' = Live 3D Orbit Sway)!
+    // Rebuild 2-layer geometry buffers whenever depth or 3D toggle changes
     if (sphereGlMeshDirty) {
-      const meshPos = buildSphere3dMeshPositions();
-      gl.bindBuffer(gl.ARRAY_BUFFER, sphereGlMeshPosBuf);
-      gl.bufferData(gl.ARRAY_BUFFER, meshPos, gl.DYNAMIC_DRAW);
+      const geo = buildSphere2LayerGeometry();
+      gl.bindBuffer(gl.ARRAY_BUFFER, sphereGlBgPosBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, geo.bgPos, gl.DYNAMIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, sphereGlFgPosBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, geo.fgPos, gl.DYNAMIC_DRAW);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, sphereGlFgIdxBuf);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, geo.fgIdxs, gl.DYNAMIC_DRAW);
+      sphereGlFgIdxCount = geo.fgIdxs.length;
+      gl.bindBuffer(gl.ARRAY_BUFFER, sphereGlRimSplatBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, geo.rimSplats, gl.DYNAMIC_DRAW);
+      sphereGlRimSplatCount = geo.rimSplats.length / 6;
+      gl.bindBuffer(gl.ARRAY_BUFFER, sphereGlFullSplatBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, geo.fullSplats, gl.DYNAMIC_DRAW);
+      sphereGlFullSplatCount = geo.fullSplats.length / 6;
       sphereGlMeshDirty = false;
     }
-
-    gl.enable(gl.DEPTH_TEST);
-    gl.depthFunc(gl.LESS);
-    gl.useProgram(sphereGlMeshProg);
-    gl.bindTexture(gl.TEXTURE_2D, sphereGlTex);
-    gl.uniform1i(gl.getUniformLocation(sphereGlMeshProg, 'uTex'), 0);
-
-    const aPos = gl.getAttribLocation(sphereGlMeshProg, 'aPos');
-    gl.bindBuffer(gl.ARRAY_BUFFER, sphereGlMeshPosBuf);
-    gl.enableVertexAttribArray(aPos);
-    gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
-
-    const aUv = gl.getAttribLocation(sphereGlMeshProg, 'aUv');
-    gl.bindBuffer(gl.ARRAY_BUFFER, sphereGlMeshUvBuf);
-    gl.enableVertexAttribArray(aUv);
-    gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 0, 0);
 
     // Compute virtual StackChan camera pose & 3D eye position along the gimbal lever arm!
     const cy = Math.cos(sphereViewYaw), sy = Math.sin(sphereViewYaw);
@@ -6233,7 +6940,7 @@ function renderSphereViewer() {
     let rx = cy, ry = 0, rz = -sy;
     let ux = -sp * sy, uy = cp, uz = -sp * cy;
 
-    const use3d = !!$('chkSphereParallax')?.checked && !!sphereInvDepth256;
+    const use3d = !!$('chkSphereParallax')?.checked && !!sphereInvDepth512;
     const pScale = use3d ? parseFloat($('sphereParallaxScale')?.value || '3') : 0;
     let ex = 0, ey = 0, ez = 0;
 
@@ -6243,22 +6950,20 @@ function renderSphereViewer() {
       ey = pScale * (SPHERE_LEVER_F * fy + SPHERE_LEVER_U * uy);
       ez = pScale * (SPHERE_LEVER_F * fz + SPHERE_LEVER_U * uz);
 
-      // In 'sway' mode, smoothly orbit around StackChan's head perpendicular to look ray while keeping mid-scene centered!
-      if (sphereViewMode === 'sway') {
+      // In 'sway' or 'splats' mode, smoothly orbit around StackChan's head perpendicular to look ray!
+      if (sphereViewMode === 'sway' || sphereViewMode === 'splats') {
         const tSec = (performance.now() - sphereSwayStartMs) * 0.001;
         const amp = Math.min(0.14, 0.025 * pScale);
         const sx = Math.sin(tSec * 1.45) * amp;
-        const syOff = Math.sin(tSec * 2.90) * amp * 0.32;
+        const syOff = Math.sin(tSec * 2.90) * amp * 0.30;
         ex += sx * rx + syOff * ux;
         ey += sx * ry + syOff * uy;
         ez += sx * rz + syOff * uz;
 
-        // Re-aim slightly toward a 1.8m convergence point so foreground pops forward & background glides behind!
-        const focusD = 1.8;
+        const focusD = 1.9;
         const tx = focusD * fx - ex, ty = focusD * fy - ey, tz = focusD * fz - ez;
         const invT = 1 / Math.hypot(tx, ty, tz);
         fx = tx * invT; fy = ty * invT; fz = tz * invT;
-        // Re-orthonormalize r = normalize(cross(worldUp, f)), u = cross(f, r)
         const rLen = Math.hypot(fz, -fx) || 1;
         rx = fz / rLen; ry = 0; rz = -fx / rLen;
         ux = fy * rz - fz * ry;
@@ -6266,7 +6971,6 @@ function renderSphereViewer() {
         uz = fx * ry - fy * rx;
       }
 
-      // Safety clamp so eye never clips through closest 26cm coffee-table objects even at 6x!
       const eLen = Math.hypot(ex, ey, ez);
       if (eLen > 0.18) {
         const sc = 0.18 / eLen;
@@ -6276,14 +6980,82 @@ function renderSphereViewer() {
 
     const tanHalfY = Math.tan((sphereViewFovDeg * 0.5) * Math.PI / 180);
     const aspect = cw / ch;
-    gl.uniform3f(gl.getUniformLocation(sphereGlMeshProg, 'uEye'), ex, ey, ez);
-    gl.uniform3f(gl.getUniformLocation(sphereGlMeshProg, 'uCamF'), fx, fy, fz);
-    gl.uniform3f(gl.getUniformLocation(sphereGlMeshProg, 'uCamR'), rx, ry, rz);
-    gl.uniform3f(gl.getUniformLocation(sphereGlMeshProg, 'uCamU'), ux, uy, uz);
-    gl.uniform2f(gl.getUniformLocation(sphereGlMeshProg, 'uProj'), 1.0 / (aspect * tanHalfY), 1.0 / tanHalfY);
+    const projX = 1.0 / (aspect * tanHalfY), projY = 1.0 / tanHalfY;
+    const focalPx = (ch * 0.5) / tanHalfY;
 
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, sphereGlMeshIdxBuf);
-    gl.drawElements(gl.TRIANGLES, sphereGlMeshIdxCount, gl.UNSIGNED_SHORT, 0);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LESS);
+
+    // Helper: draw a mesh layer
+    const drawMesh = (posBuf, uvBuf, idxBuf, idxCnt, tex) => {
+      gl.disable(gl.BLEND);
+      gl.depthMask(true);
+      gl.useProgram(sphereGlMeshProg);
+      const aPos = gl.getAttribLocation(sphereGlMeshProg, 'aPos');
+      const aUv = gl.getAttribLocation(sphereGlMeshProg, 'aUv');
+      for (let loc = 0; loc < 3; loc++) if (loc !== aPos && loc !== aUv) gl.disableVertexAttribArray(loc);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.uniform1i(gl.getUniformLocation(sphereGlMeshProg, 'uTex'), 0);
+      gl.uniform3f(gl.getUniformLocation(sphereGlMeshProg, 'uEye'), ex, ey, ez);
+      gl.uniform3f(gl.getUniformLocation(sphereGlMeshProg, 'uCamF'), fx, fy, fz);
+      gl.uniform3f(gl.getUniformLocation(sphereGlMeshProg, 'uCamR'), rx, ry, rz);
+      gl.uniform3f(gl.getUniformLocation(sphereGlMeshProg, 'uCamU'), ux, uy, uz);
+      gl.uniform2f(gl.getUniformLocation(sphereGlMeshProg, 'uProj'), projX, projY);
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+      gl.enableVertexAttribArray(aPos);
+      gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, uvBuf);
+      gl.enableVertexAttribArray(aUv);
+      gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+      gl.drawElements(gl.TRIANGLES, idxCnt, gl.UNSIGNED_SHORT, 0);
+    };
+
+    // Helper: draw soft 3D Gaussian splats
+    const drawSplats = (splatBuf, count, depthWrite) => {
+      if (count <= 0) return;
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.depthMask(depthWrite);
+      gl.useProgram(sphereGlSplatProg);
+      const aPos = gl.getAttribLocation(sphereGlSplatProg, 'aPos');
+      const aUv = gl.getAttribLocation(sphereGlSplatProg, 'aUv');
+      const aSize = gl.getAttribLocation(sphereGlSplatProg, 'aSize');
+      gl.bindTexture(gl.TEXTURE_2D, sphereGlTex);
+      gl.uniform1i(gl.getUniformLocation(sphereGlSplatProg, 'uTex'), 0);
+      gl.uniform3f(gl.getUniformLocation(sphereGlSplatProg, 'uEye'), ex, ey, ez);
+      gl.uniform3f(gl.getUniformLocation(sphereGlSplatProg, 'uCamF'), fx, fy, fz);
+      gl.uniform3f(gl.getUniformLocation(sphereGlSplatProg, 'uCamR'), rx, ry, rz);
+      gl.uniform3f(gl.getUniformLocation(sphereGlSplatProg, 'uCamU'), ux, uy, uz);
+      gl.uniform2f(gl.getUniformLocation(sphereGlSplatProg, 'uProj'), projX, projY);
+      gl.uniform1f(gl.getUniformLocation(sphereGlSplatProg, 'uFocalPx'), focalPx);
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, splatBuf);
+      gl.enableVertexAttribArray(aPos);
+      gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 24, 0);
+      gl.enableVertexAttribArray(aUv);
+      gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 24, 12);
+      gl.enableVertexAttribArray(aSize);
+      gl.vertexAttribPointer(aSize, 1, gl.FLOAT, false, 24, 20);
+      gl.drawArrays(gl.POINTS, 0, count);
+      gl.depthMask(true);
+      gl.disable(gl.BLEND);
+    };
+
+    // Always draw Layer 0 (Inpainted Smooth Far Background Shell) first!
+    drawMesh(sphereGlBgPosBuf, sphereGlBgUvBuf, sphereGlBgIdxBuf, sphereGlBgIdxCount,
+             (use3d && sphereBgCanvas) ? sphereGlBgTex : sphereGlTex);
+
+    if (sphereViewMode === 'splats' && use3d) {
+      // Pure 3D Gaussian Splat Cloud over smooth inpainted room shell!
+      drawSplats(sphereGlFullSplatBuf, sphereGlFullSplatCount, true);
+    } else if (use3d) {
+      // Layer 1: Razor-sharp Depth-Cut Foreground Surface (ZERO stretched cliff triangles!)
+      drawMesh(sphereGlFgPosBuf, sphereGlFgUvBuf, sphereGlFgIdxBuf, sphereGlFgIdxCount, sphereGlTex);
+      // Layer 1b: Soft antialiased 3D Gaussian rim splats along detached foreground silhouettes!
+      drawSplats(sphereGlRimSplatBuf, sphereGlRimSplatCount, false);
+    }
   } else {
     const ctx = sphereCanvas.getContext('2d');
     if (ctx) {
@@ -6294,53 +7066,43 @@ function renderSphereViewer() {
   }
 }
 
-// Export the reconstructed 3D environment mesh as a standard colored ASCII .PLY (Blender / MeshLab / Three.js ready!)
+// Export the depth-cut 3D environment mesh as a clean colored ASCII .PLY (zero stretched cliff triangles!)
 function downloadPhotospherePly() {
   if (!sphereEqCanvas) return;
-  const mW = SPHERE_MESH_W, mH = SPHERE_MESH_H;
-  const pos = buildSphere3dMeshPositions();
+  const geo = buildSphere2LayerGeometry();
+  const fW = SPHERE_FG_W, fH = SPHERE_FG_H, stride = fW + 1;
   const eqCtx = sphereEqCanvas.getContext('2d', { willReadFrequently: true });
   const eqW = sphereEqCanvas.width, eqH = sphereEqCanvas.height;
   const eqData = eqCtx.getImageData(0, 0, eqW, eqH).data;
 
-  const verts = [];
-  const vMap = new Int32Array((mW + 1) * (mH + 1));
-  vMap.fill(-1);
-  const sW = 256, sH = 128;
+  // Remap only vertices referenced by valid (non-cliff) triangles
+  const vCount = (fW + 1) * (fH + 1);
+  const used = new Uint8Array(vCount);
+  for (let i = 0; i < geo.fgIdxs.length; i++) used[geo.fgIdxs[i]] = 1;
 
-  for (let iy = 0; iy <= mH; iy++) {
-    const v = iy / mH;
-    const ey = Math.min(eqH - 1, Math.floor(v * eqH));
-    const sy = Math.min(sH - 1, Math.floor(v * sH));
-    for (let ix = 0; ix <= mW; ix++) {
-      const u = ix / mW;
-      const sx = Math.min(sW - 1, Math.floor(u * sW));
-      if (sphereValid256 && !sphereValid256[sy * sW + sx]) continue;
-      const idx = iy * (mW + 1) + ix;
-      const ex = Math.min(eqW - 1, Math.floor(u * eqW));
+  const vMap = new Int32Array(vCount).fill(-1);
+  const verts = [];
+  for (let iy = 0; iy <= fH; iy++) {
+    const ey = Math.min(eqH - 1, Math.floor((iy / fH) * eqH));
+    for (let ix = 0; ix <= fW; ix++) {
+      const idx = iy * stride + ix;
+      if (!used[idx]) continue;
+      const ex = Math.min(eqW - 1, Math.floor((ix / fW) * eqW));
       const p4 = (ey * eqW + ex) * 4;
       vMap[idx] = verts.length;
-      verts.push(`${pos[idx * 3].toFixed(4)} ${pos[idx * 3 + 1].toFixed(4)} ${pos[idx * 3 + 2].toFixed(4)} ${eqData[p4]} ${eqData[p4 + 1]} ${eqData[p4 + 2]}`);
+      verts.push(`${geo.fgPos[idx * 3].toFixed(4)} ${geo.fgPos[idx * 3 + 1].toFixed(4)} ${geo.fgPos[idx * 3 + 2].toFixed(4)} ${eqData[p4]} ${eqData[p4 + 1]} ${eqData[p4 + 2]}`);
     }
   }
-
   const faces = [];
-  const stride = mW + 1;
-  for (let iy = 0; iy < mH; iy++) {
-    for (let ix = 0; ix < mW; ix++) {
-      const a = vMap[iy * stride + ix];
-      const b = vMap[iy * stride + ix + 1];
-      const c = vMap[(iy + 1) * stride + ix];
-      const d = vMap[(iy + 1) * stride + ix + 1];
-      if (a >= 0 && b >= 0 && c >= 0) faces.push(`3 ${a} ${c} ${b}`);
-      if (b >= 0 && c >= 0 && d >= 0) faces.push(`3 ${b} ${c} ${d}`);
-    }
+  for (let i = 0; i < geo.fgIdxs.length; i += 3) {
+    const a = vMap[geo.fgIdxs[i]], b = vMap[geo.fgIdxs[i + 1]], c = vMap[geo.fgIdxs[i + 2]];
+    if (a >= 0 && b >= 0 && c >= 0) faces.push(`3 ${a} ${b} ${c}`);
   }
 
   const header = [
     'ply',
     'format ascii 1.0',
-    'comment Reconstructed from M5Stack StackChan Photosphere 3D MVS',
+    `comment Reconstructed from M5Stack StackChan 3D (${sphereDepthSource || '3D'} Depth-Cut Mesh)`,
     `element vertex ${verts.length}`,
     'property float x',
     'property float y',
@@ -6361,15 +7123,15 @@ function downloadPhotospherePly() {
   a.download = `stackchan-room-3d-${ts}.ply`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  setSphereStatus(`Saved 3D Mesh .PLY (${verts.length} verts, ${faces.length} tris · ${(plyText.length / 1024).toFixed(0)} KB)!`, 100);
+  setSphereStatus(`Saved Depth-Cut 3D .PLY (${verts.length} verts, ${faces.length} tris · ${(plyText.length / 1024).toFixed(0)} KB)!`, 100);
 }
 
-// Interactive 360° / 3D POV drag & 2-finger pinch / wheel zoom on #sphereCanvas
+// Interactive 360° / 3D POV / Splats drag & 2-finger pinch / wheel zoom on #sphereCanvas
 const sphereActivePtrs = new Map();
 let spherePinchDist = 0;
 if (sphereCanvas) {
   sphereCanvas.addEventListener('pointerdown', (e) => {
-    if ((sphereViewMode !== '360' && sphereViewMode !== 'sway') || !sphereEqCanvas) return;
+    if ((sphereViewMode !== '360' && sphereViewMode !== 'sway' && sphereViewMode !== 'splats') || !sphereEqCanvas) return;
     sphereCanvas.setPointerCapture(e.pointerId);
     sphereActivePtrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (sphereActivePtrs.size === 2) {
@@ -6406,7 +7168,7 @@ if (sphereCanvas) {
   sphereCanvas.addEventListener('pointerup', endSpherePtr);
   sphereCanvas.addEventListener('pointercancel', endSpherePtr);
   sphereCanvas.addEventListener('wheel', (e) => {
-    if ((sphereViewMode !== '360' && sphereViewMode !== 'sway') || !sphereEqCanvas) return;
+    if ((sphereViewMode !== '360' && sphereViewMode !== 'sway' && sphereViewMode !== 'splats') || !sphereEqCanvas) return;
     e.preventDefault();
     sphereViewFovDeg = Math.max(26, Math.min(104, sphereViewFovDeg + Math.sign(e.deltaY) * 4));
     renderSphereViewer();
