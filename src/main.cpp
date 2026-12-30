@@ -1275,6 +1275,43 @@ static void handleHidPacket(const OutPacket& pkt) {
             }
             break;
         }
+        case CMD_SPHERE_CAPTURE: {
+            uint8_t action  = d[1];
+            uint8_t qual    = (d[2] >= 10 && d[2] <= 95) ? d[2] : 88;
+            uint8_t expMode = d[3] & 0x03;
+            uint8_t aeAct   = d[4];
+            if (action == 0) {
+                sSecCam.setSphereTriggerMode(false, qual, expMode);
+            } else if (action == 1) {
+                // Enter full-VGA triggered Photosphere capture mode cleanly (stopping audio/other cams)
+                if (sScreenMode == 5) sVideoCall.setActive(false);
+                if (sScreenMode == 6) sEyeGlobe.setActive(false);
+                sBleSingMode = false;
+                sBleAudioStream = false;
+                sAnimCount = 0;
+                sJoyActive = false; sJoyVx = 0; sJoyVy = 0;
+                sScreenMode = 4;
+                sSecCam.setActive(true);
+                sSecCam.setSphereTriggerMode(true, qual, expMode);
+            } else if (action == 2) {
+                // Capture 1 high-quality VGA photo with exact live servo angles & IMU readings!
+                if (sScreenMode != 4) {
+                    if (sScreenMode == 5) sVideoCall.setActive(false);
+                    if (sScreenMode == 6) sEyeGlobe.setActive(false);
+                    sScreenMode = 4;
+                    sSecCam.setActive(true);
+                }
+                auto ang = M5StackChan.Motion.getCurrentAngles();
+                sSecCam.requestSphereShot(
+                    qual, aeAct,
+                    static_cast<int16_t>(ang.x),
+                    static_cast<int16_t>(ang.y),
+                    static_cast<int16_t>(sAxF * 1000.0f),
+                    static_cast<int16_t>(sAyF * 1000.0f),
+                    static_cast<int16_t>(sAzF * 1000.0f));
+            }
+            break;
+        }
         case CMD_ENTER_BOOT: {
             if (d[1] == 0xB0 && d[2] == 0x07) {
                 if (sSecCam.isCamRunning()) sSecCam.pauseForOta();
@@ -1849,7 +1886,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan v0.9.16", 3000);
+    setSpeech("StackChan v0.10.0", 3000);
 }
 
 void loop() {

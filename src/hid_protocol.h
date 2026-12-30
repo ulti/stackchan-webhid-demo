@@ -46,6 +46,7 @@ enum Command : uint8_t {
     CMD_SET_GLOBE_CFG   = 0x16, // uint8 flags(b0=showPip,b1=flipX,b2..3=expMode), uint8 depthGainPct(40..250), uint8 shake(0/1)
     CMD_SET_GLOBE_CAL   = 0x17, // uint8 action(0=set,1=autoCenter,2=reset), int16 offX_x100, int16 offY_x100, uint8 fovPct(60..160)
     CMD_CALIBRATE_SERVOS = 0x18, // uint8 action(0=release torque to pose level, 1=set current pose as 0/0 home in NVS, 2=erase NVS servo zero & reboot)
+    CMD_SPHERE_CAPTURE   = 0x19, // uint8 action(0=exit trigger mode, 1=init VGA trigger mode, 2=capture 1 photo), uint8 qual(10..95), uint8 expMode(0..2), uint8 aeLock(0=auto,1=lock after shot,2=unlock)
     CMD_ENTER_BOOT      = 0xFE, // magic bytes [0xB0, 0x07] -> reboot into USB ROM download mode
 };
 

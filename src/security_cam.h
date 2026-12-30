@@ -23,6 +23,7 @@ class SecurityCamController {
 public:
     static constexpr uint8_t kMagic0 = 0x56; // 'V'
     static constexpr uint8_t kMagic1 = 0x4A; // 'J'
+    static constexpr uint8_t kMetaMagic1 = 0x4D; // 'M' -> 13-byte photo metadata [V, M, fid, yaw(i16), pitch(i16), ax(i16), ay(i16), az(i16)]
     static constexpr size_t  kHeaderBytes = 9;
     static constexpr size_t  kMaxChunkBytes = 224; // 9 + 224 = 233 B (1 BLE 5.0 DLE-251 PDU)
 
@@ -46,6 +47,9 @@ public:
         _hwDirty = true;
         _standbyDirty = true;
         if (!active) {
+            _triggerMode = false;
+            _capturePending = false;
+            _aeLocked = false;
             discardTxBuf();
         } else {
             _fpsCount = 0;
@@ -74,12 +78,70 @@ public:
         _quality = newQ;
         _orientFlags = newOri;
         _expMode = newExp;
+        _triggerMode = false;
+        _capturePending = false;
+        _aeLocked = false;
         if (changed) {
             _hwDirty = true;
             _standbyDirty = true;
         }
         _lastStatusMs = 0; // Push updated status immediately
     }
+
+    // Photosphere triggered-capture control (captures full 640x480 high-Q JPEGs on demand with real servo angles!)
+    void setSphereTriggerMode(bool enable, uint8_t quality, uint8_t expMode) {
+        if (!enable) {
+            _triggerMode = false;
+            _capturePending = false;
+            if (_aeLocked && _camRunning) {
+                sensor_t* s = esp_camera_sensor_get();
+                if (s) {
+                    s->set_exposure_ctrl(s, 1);
+                    s->set_gain_ctrl(s, 1);
+                    s->set_whitebal(s, 1);
+                }
+            }
+            _aeLocked = false;
+            return;
+        }
+        uint8_t newQ = (quality >= 10 && quality <= 95) ? quality : 88;
+        uint8_t newExp = expMode & 0x03;
+        bool needReinit = !_camRunning || !_camEnabled || (_resMode != 2) || (_expMode != newExp) || _aeLocked;
+        _camEnabled = true;
+        _resMode = 2; // Full native 640x480 VGA
+        _quality = newQ;
+        _expMode = newExp;
+        _orientFlags = 0; // Always unmirrored, right-side up for photosphere geometry
+        _triggerMode = true;
+        _capturePending = false;
+        _aeLocked = false;
+        discardTxBuf();
+        if (needReinit) {
+            _hwDirty = true;
+            _standbyDirty = true;
+        }
+        _lastStatusMs = 0;
+    }
+
+    void requestSphereShot(uint8_t quality, uint8_t aeLockAction, int16_t yawTenths, int16_t pitchTenths,
+                           int16_t axMg, int16_t ayMg, int16_t azMg) {
+        if (quality >= 10 && quality <= 95) _quality = quality;
+        _triggerMode = true;
+        _shotAeAction = aeLockAction;
+        _shotYaw = yawTenths;
+        _shotPitch = pitchTenths;
+        _shotAx = axMg;
+        _shotAy = ayMg;
+        _shotAz = azMg;
+        _capturePending = true;
+        if (!_camRunning) {
+            _camEnabled = true;
+            _resMode = 2;
+            _hwDirty = true;
+        }
+    }
+
+    bool isTriggerMode() const { return _triggerMode; }
 
     void setLedColor(uint8_t r, uint8_t g, uint8_t b, bool on) {
         _ledR = r;
@@ -167,8 +229,9 @@ public:
                     s->set_vflip(s, (_orientFlags & 2) ? 1 : 0);
                     applyGc0308ExposureTuning(s, _expMode);
                 }
-                // Warm up 2 frames so auto-exposure ramps cleanly
-                for (int i = 0; i < 2; ++i) {
+                // Warm up frames so GC0308 auto-exposure & AWB settle cleanly
+                const int warmFrames = _triggerMode ? 5 : 2;
+                for (int i = 0; i < warmFrames; ++i) {
                     camera_fb_t* f = esp_camera_fb_get();
                     if (f) esp_camera_fb_return(f);
                 }
@@ -236,8 +299,93 @@ public:
         }
 
         // 4. Capture next frame when previous BLE JPEG finished transmitting
-        //    (or ~12 fps for local viewfinder when BLE is disconnected)
+        //    In Photosphere Trigger Mode, only capture on explicit request (zero motion blur, exact encoder tag!)
         if (_txJpgBuf != nullptr) return;
+        if (_triggerMode) {
+            if (!_capturePending) return;
+            _capturePending = false;
+
+            // Optional unlock before capture
+            if (_shotAeAction == 2) {
+                sensor_t* s = esp_camera_sensor_get();
+                if (s) {
+                    s->set_exposure_ctrl(s, 1);
+                    s->set_gain_ctrl(s, 1);
+                    s->set_whitebal(s, 1);
+                }
+                _aeLocked = false;
+            }
+
+            // Flush 2 buffered DMA frames so we capture a crisp post-settle frame!
+            for (int i = 0; i < 2; ++i) {
+                camera_fb_t* stale = esp_camera_fb_get();
+                if (stale) esp_camera_fb_return(stale);
+            }
+            camera_fb_t* fb = esp_camera_fb_get();
+            if (!fb) return;
+
+            // Snapshot exact real hardware servo angles at shutter instant!
+            auto ang = M5StackChan.Motion.getCurrentAngles();
+            _shotYaw = static_cast<int16_t>(ang.x);
+            _shotPitch = static_cast<int16_t>(ang.y);
+
+            // Optional AE/AGC/AWB lock right after metering the first shot so the whole sweep has uniform exposure!
+            if (_shotAeAction == 1 && !_aeLocked) {
+                sensor_t* s = esp_camera_sensor_get();
+                if (s) {
+                    s->set_exposure_ctrl(s, 0);
+                    s->set_gain_ctrl(s, 0);
+                    s->set_whitebal(s, 0);
+                }
+                _aeLocked = true;
+            }
+
+            if (_screenEnabled && _disp) {
+                renderLocalViewfinder(fb);
+                _disp->drawRect(0, 0, 320, 240, 0x07FF); // Crisp cyan shutter-confirm border
+                _disp->drawRect(1, 1, 318, 238, 0x07FF);
+            }
+
+            if (bleConn) {
+                uint8_t* jpgBuf = nullptr;
+                size_t jpgLen = 0;
+                uint8_t qTry = _quality;
+                bool ok = frame2jpg(fb, qTry, &jpgBuf, &jpgLen);
+                if (ok && jpgBuf && jpgLen > 65000) {
+                    free(jpgBuf); jpgBuf = nullptr; jpgLen = 0;
+                    qTry = (qTry > 78) ? 78 : ((qTry > 62) ? 62 : 48);
+                    ok = frame2jpg(fb, qTry, &jpgBuf, &jpgLen);
+                }
+                if (ok && jpgBuf && jpgLen > 0 && jpgLen <= 65000) {
+                    _txJpgBuf = jpgBuf;
+                    _txJpgLen = jpgLen;
+                    _txOffset = 0;
+                    _txFrameId++;
+                    _lastChunkMs = 0;
+                    // Send 13-byte Photo Metadata packet ['V','M', frameId, yaw, pitch, ax, ay, az] right before JPEG chunks
+                    uint8_t meta[13];
+                    meta[0] = kMagic0;
+                    meta[1] = kMetaMagic1;
+                    meta[2] = _txFrameId;
+                    meta[3] = static_cast<uint8_t>(_shotYaw & 0xFF);
+                    meta[4] = static_cast<uint8_t>((_shotYaw >> 8) & 0xFF);
+                    meta[5] = static_cast<uint8_t>(_shotPitch & 0xFF);
+                    meta[6] = static_cast<uint8_t>((_shotPitch >> 8) & 0xFF);
+                    meta[7] = static_cast<uint8_t>(_shotAx & 0xFF);
+                    meta[8] = static_cast<uint8_t>((_shotAx >> 8) & 0xFF);
+                    meta[9] = static_cast<uint8_t>(_shotAy & 0xFF);
+                    meta[10] = static_cast<uint8_t>((_shotAy >> 8) & 0xFF);
+                    meta[11] = static_cast<uint8_t>(_shotAz & 0xFF);
+                    meta[12] = static_cast<uint8_t>((_shotAz >> 8) & 0xFF);
+                    ble.write(meta, sizeof(meta));
+                } else if (jpgBuf) {
+                    free(jpgBuf);
+                }
+            }
+            esp_camera_fb_return(fb);
+            return;
+        }
+
         uint32_t minGapMs = bleConn ? 10 : 75;
         if (now - _lastCaptureMs < minGapMs) return;
         _lastCaptureMs = now;
@@ -488,6 +636,13 @@ private:
     bool      _hwDirty = false;
     bool      _otaPaused = false;
     bool      _standbyDirty = true;
+    bool      _triggerMode = false;
+    bool      _capturePending = false;
+    bool      _aeLocked = false;
+    uint8_t   _shotAeAction = 0;
+    int16_t   _shotYaw = 0;
+    int16_t   _shotPitch = 0;
+    int16_t   _shotAx = 0, _shotAy = 0, _shotAz = 0;
     esp_err_t _lastInitErr = ESP_OK;
 
     uint8_t*  _txJpgBuf = nullptr;

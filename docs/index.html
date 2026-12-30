@@ -293,6 +293,17 @@
     display: none;
     pointer-events: none;
   }
+  #sphereCanvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: none;
+    z-index: 3;
+    touch-action: none;
+    cursor: grab;
+  }
+  #sphereCanvas:active { cursor: grabbing; }
   #camPlaceholder {
     text-align: center;
     color: var(--muted);
@@ -402,7 +413,7 @@
 <div id="remoteShell">
 
 <header>
-  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.7rem;font-weight:700;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 6px">v0.9.16</span></h1>
+  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.7rem;font-weight:700;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 6px">v0.10.0</span></h1>
   <div class="row" style="flex-wrap:nowrap">
     <button id="btnConnectBle" class="primary">Connect BLE</button>
     <button id="btnOpenTools" onclick="toggleToolsDrawer(true)">⚙ Tools</button>
@@ -417,6 +428,7 @@
   <button data-tab="globe" onclick="selectRemoteTab('globe')">🔮 3D</button>
   <button data-tab="nye"  onclick="selectRemoteTab('nye')">🎆 NYE</button>
   <button data-tab="cam"  onclick="selectRemoteTab('cam')">📷 Cam</button>
+  <button data-tab="sphere" onclick="selectRemoteTab('sphere')">🌐 Sphere</button>
   <button data-tab="call" onclick="selectRemoteTab('call')">📞 Call</button>
   <button data-tab="face" onclick="selectRemoteTab('face')">🙂 Face</button>
   <button data-tab="viz"  onclick="selectRemoteTab('viz')">📊 Viz</button>
@@ -425,6 +437,7 @@
 <!-- Unified Hero Touchpad & Live Video Stage (Zero-Scroll!) -->
 <div id="camStage">
   <img id="camImg" alt="StackChan Camera Stream" />
+  <canvas id="sphereCanvas"></canvas>
   <video id="phoneSelfPip" autoplay playsinline muted></video>
   <div id="actualPuck" title="Actual servo feedback"></div>
   <div id="puck" title="Direct target"></div>
@@ -565,6 +578,34 @@
     <button id="btnSecCamMode" style="display:none"></button>
   </div>
 
+  <!-- Motorized Photosphere Deck -->
+  <div id="deck-sphere" class="deck-pane">
+    <div class="row" style="justify-content:space-between;flex-wrap:nowrap;gap:5px;margin-bottom:5px">
+      <button id="btnSphereDome" class="primary" onclick="startPhotosphere('dome')" style="flex:1.15;padding:6px 4px;font-size:0.73rem">🌐 Full Dome</button>
+      <button id="btnSpherePano" onclick="startPhotosphere('pano')" style="flex:1;padding:6px 4px;font-size:0.73rem">🏞 Quick Pano</button>
+      <button id="btnSphereStop" class="danger" onclick="stopPhotosphere()" style="display:none;flex:0.85;padding:6px 4px;font-size:0.73rem">⏹ Stop</button>
+      <button id="btnSphereView" onclick="toggleSphereViewMode()" style="padding:6px 7px;font-size:0.72rem" title="Switch between interactive 360° viewer and flat equirectangular map">🗺 Flat</button>
+      <button id="btnSphereSave" onclick="downloadPhotosphereJpg()" disabled style="padding:6px 8px;font-size:0.72rem" title="Download 2048×1024 360° Photo Sphere JPEG with XMP metadata">💾 360°</button>
+    </div>
+    <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:nowrap;gap:6px;margin-bottom:4px">
+      <span id="sphereStatus" style="font-size:0.7rem;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1">Ready · Connect BLE &amp; tap Full Dome or Quick Pano</span>
+      <button id="btnSphereAlign" onclick="realignAndStitchSphere()" disabled style="padding:3px 7px;font-size:0.69rem" title="Auto-align overlapping seams &amp; match exposure">✨ Align</button>
+    </div>
+    <div class="bar-wrap" style="height:5px;margin-bottom:5px"><div class="bar" id="sphereProgressBar" style="width:0%;background:linear-gradient(90deg,#4cc9f0,#2dd4bf,#ffd166)"></div></div>
+    <div class="row" style="justify-content:space-between;flex-wrap:nowrap;gap:5px;font-size:0.69rem;color:var(--muted)">
+      <span style="white-space:nowrap">FOV <b id="sphereFovVal" style="color:var(--text)">51°</b></span>
+      <input type="range" id="sphereFovSlider" min="36" max="68" step="0.5" value="51" oninput="onSphereFovInput(this.value)" style="flex:1;height:15px" />
+      <label style="display:inline-flex;align-items:center;gap:2px;white-space:nowrap" title="Lock GC0308 exposure &amp; white balance after Shot #1"><input type="checkbox" id="chkSphereAeLock" checked />AE</label>
+      <label style="display:inline-flex;align-items:center;gap:2px;white-space:nowrap" title="Equalize brightness across overlapping shots"><input type="checkbox" id="chkSphereExpMatch" checked onchange="restitchSpherePreview()" />Exp</label>
+      <label style="display:inline-flex;align-items:center;gap:2px;white-space:nowrap" title="Flip yaw direction if needed"><input type="checkbox" id="chkSphereFlipYaw" onchange="restitchSpherePreview()" />⇄Y</label>
+      <select id="sphereExpSelect" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:7px;padding:2px 4px;font-size:0.68rem">
+        <option value="0" selected>☀3×</option>
+        <option value="1">🌙4×</option>
+        <option value="2">🌤1×</option>
+      </select>
+    </div>
+  </div>
+
   <!-- Full-Duplex Video Call Deck -->
   <div id="deck-call" class="deck-pane">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:0.75rem">
@@ -630,7 +671,7 @@
 
       <!-- Firmware Flasher -->
       <div class="card" id="flashCard">
-        <h2><span>Firmware Flasher (v0.9.16 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
+        <h2><span>Firmware Flasher (v0.10.0 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
         <div class="row" style="margin-bottom:8px">
           <button id="btnFlashBle" class="primary" onclick="flashViaBleOta()" disabled>⚡ Flash via BLE OTA</button>
           <button id="btnBootMode" onclick="enterBootloader()" disabled>Reboot to Download</button>
@@ -989,9 +1030,25 @@ $('btnConnectBle').addEventListener('click', async () => {
             fn({ respType, status, written });
           }
         } else if (magic === 0x56) {
-          // Security Camera BLE Video / Status Packet (still parse & skip cleanly during OTA so JPEG bytes never fake 0x4F ACKs!)
-          // [0x56, 0x4A, frameId, totalLen(u16), offset(u16), chunkLen(u16), payload[chunkLen]]
+          // Security Camera / Photosphere BLE Packet:
+          //   'V','M' (0x4D): 13-byte Photo Metadata [0x56, 0x4D, fid, yaw(i16), pitch(i16), ax(i16), ay(i16), az(i16)]
+          //   'V','J' (0x4A): JPEG Chunk / Status [0x56, 0x4A, frameId, totalLen(u16), offset(u16), chunkLen(u16), payload]
           if (off + 1 >= combined.length) break;
+          if (combined[off + 1] === 0x4D) {
+            if (off + 13 > combined.length) break;
+            const mdv = new DataView(combined.buffer, combined.byteOffset + off, 13);
+            const mFid = combined[off + 2];
+            const mYaw = mdv.getInt16(3, true) / 10.0;
+            const mPitch = mdv.getInt16(5, true) / 10.0;
+            const mAx = mdv.getInt16(7, true) / 1000.0;
+            const mAy = mdv.getInt16(9, true) / 1000.0;
+            const mAz = mdv.getInt16(11, true) / 1000.0;
+            off += 13;
+            if (!bleOtaRunning && typeof onSpherePhotoMeta === 'function') {
+              onSpherePhotoMeta(mFid, mYaw, mPitch, mAx, mAy, mAz);
+            }
+            continue;
+          }
           if (combined[off + 1] !== 0x4A) { off++; continue; }
           if (off + 9 > combined.length) break;
           const vdv = new DataView(combined.buffer, combined.byteOffset + off, 9);
@@ -1428,9 +1485,12 @@ function selectRemoteTab(tab) {
     $('singStageBanner').style.display = (tab === 'nye') ? 'block' : 'none';
   }
   if ($('actualPuck')) {
-    const showPucks = (tab !== 'cam' && tab !== 'call');
+    const showPucks = (tab !== 'cam' && tab !== 'call' && tab !== 'sphere');
     $('actualPuck').style.display = showPucks ? 'block' : 'none';
-    puck.style.display = (touchControlMode === 'absolute') ? 'block' : 'none';
+    puck.style.display = (touchControlMode === 'absolute' && showPucks) ? 'block' : 'none';
+  }
+  if (typeof onSphereTabVisibility === 'function') {
+    onSphereTabVisibility(tab === 'sphere');
   }
 
   // Switch StackChan screen mode cleanly when switching TV-remote tabs
@@ -1446,6 +1506,10 @@ function selectRemoteTab(tab) {
     if ($('camLiveLabel')) $('camLiveLabel').textContent = 'NYE';
   } else if (tab === 'cam') {
     setScreenMode(4);
+  } else if (tab === 'sphere') {
+    if (curScreenMode === 5 && callActive) stopVideoCall(false);
+    if ($('camLiveLabel')) $('camLiveLabel').textContent = sphereRunning ? 'CAPTURING' : (sphereShots.length > 0 ? '360° VIEW' : 'SPHERE');
+    if ($('camMetaPill')) $('camMetaPill').textContent = sphereShots.length > 0 ? `${sphereShots.length} shots` : 'Ready';
   } else if (tab === 'call') {
     // Only auto-start call if BLE is connected, otherwise show the Call deck ready
     if (bleDev && bleDev.gatt?.connected && curScreenMode !== 5) {
@@ -1554,6 +1618,7 @@ function stopCamJoystick() {
 }
 
 camStage.addEventListener('pointerdown', (e) => {
+  if (activeRemoteTab === 'sphere') return; // Handled by interactive 360° viewer canvas!
   if (!isConnected()) return;
   camJoyPointerId = e.pointerId;
   camStage.setPointerCapture(e.pointerId);
@@ -2263,6 +2328,9 @@ function onCamJpegChunk(frameId, totalLen, pktOff, data) {
     camRxReceived = 0;
     // Basic JPEG SOI (0xFF 0xD8) sanity check before rendering
     if (jpg.length > 4 && jpg[0] === 0xFF && jpg[1] === 0xD8) {
+      if (typeof onSphereJpegComplete === 'function' && onSphereJpegComplete(frameId, jpg)) {
+        return;
+      }
       const blob = new Blob([jpg], { type: 'image/jpeg' });
       const url = URL.createObjectURL(blob);
       const img = $('camImg');
@@ -4153,6 +4221,957 @@ function stopSingAlong(notifyDevice = true) {
     sendOut(new Uint8Array([0x04, 1, 0, 0, 0, 45])); // Happy closed mouth
     sendOut(new Uint8Array([0x09, 0])); // Clear speech bubble
   }
+}
+
+// ============================================================================
+// Motorized Photosphere Mode: Automated Capture, NCC Alignment, Spherical
+// Equirectangular Stitcher, Interactive 360° WebGL Viewer & GPano XMP Export
+// ============================================================================
+const sphereCanvas = $('sphereCanvas');
+let sphereRunning = false;
+let sphereAbort = false;
+let sphereShots = []; // [{ rgba, w, h, gray160, yawDeg, pitchDeg, dYaw, dPitch, gR, gG, gB, kb }]
+let spherePendingMeta = new Map(); // frameId -> { yawDeg, pitchDeg, ax, ay, az }
+let sphereShotWaiter = null; // { resolve, reject, timer }
+let sphereViewMode = '360'; // '360' or 'flat'
+let sphereViewYaw = 0;      // radians
+let sphereViewPitch = 0.22; // radians
+let sphereViewFovDeg = 72;  // vertical FOV for interactive 360° viewer
+let sphereEqCanvas = null;  // Offscreen equirectangular canvas (preview 1200x600)
+let sphereGl = null;
+let sphereGlProg = null;
+let sphereGlTex = null;
+let sphereGlTexDirty = true;
+let sphereFovDebounce = null;
+
+function setSphereStatus(msg, pct = null) {
+  if ($('sphereStatus')) $('sphereStatus').textContent = msg;
+  if (pct !== null && $('sphereProgressBar')) {
+    $('sphereProgressBar').style.width = `${Math.max(0, Math.min(100, pct))}%`;
+  }
+}
+
+function updateSphereButtons() {
+  if ($('btnSphereDome'))  $('btnSphereDome').style.display  = sphereRunning ? 'none' : '';
+  if ($('btnSpherePano'))  $('btnSpherePano').style.display  = sphereRunning ? 'none' : '';
+  if ($('btnSphereStop'))  $('btnSphereStop').style.display  = sphereRunning ? '' : 'none';
+  if ($('btnSphereSave'))  $('btnSphereSave').disabled  = sphereRunning || sphereShots.length === 0;
+  if ($('btnSphereAlign')) $('btnSphereAlign').disabled = sphereRunning || sphereShots.length < 2;
+  if ($('btnSphereView'))  $('btnSphereView').textContent = (sphereViewMode === '360') ? '🗺 Flat' : '🌐 360°';
+}
+
+function onSphereTabVisibility(visible) {
+  if (!sphereCanvas) return;
+  if (visible) {
+    if (sphereShots.length > 0 || sphereRunning) {
+      sphereCanvas.style.display = 'block';
+      if ($('camImg')) $('camImg').style.display = 'none';
+      if ($('camPlaceholder')) $('camPlaceholder').style.display = 'none';
+      renderSphereViewer();
+    } else {
+      sphereCanvas.style.display = 'none';
+      if ($('camImg')) $('camImg').style.display = 'none';
+      if ($('camPlaceholder')) {
+        $('camPlaceholder').style.display = 'block';
+        $('camPlaceholder').innerHTML = '<strong>🌐 Motorized Photosphere</strong><br><span style="font-size:0.75rem">Tap <b>Full Dome</b> (~24 shots, 30s) or <b>Quick Pano</b> (9 shots, 11s) below.</span>';
+      }
+    }
+  } else {
+    sphereCanvas.style.display = 'none';
+    if (sphereRunning) stopPhotosphere();
+  }
+}
+
+function toggleSphereViewMode() {
+  sphereViewMode = (sphereViewMode === '360') ? 'flat' : '360';
+  updateSphereButtons();
+  renderSphereViewer();
+}
+
+function onSphereFovInput(val) {
+  if ($('sphereFovVal')) $('sphereFovVal').textContent = `${parseFloat(val).toFixed(1).replace(/\.0$/, '')}°`;
+  if (sphereShots.length === 0) return;
+  if (sphereFovDebounce) clearTimeout(sphereFovDebounce);
+  sphereFovDebounce = setTimeout(() => restitchSpherePreview(), 80);
+}
+
+function onSpherePhotoMeta(frameId, yawDeg, pitchDeg, ax, ay, az) {
+  spherePendingMeta.set(frameId, { yawDeg, pitchDeg, ax, ay, az });
+  if (spherePendingMeta.size > 16) {
+    const firstKey = spherePendingMeta.keys().next().value;
+    spherePendingMeta.delete(firstKey);
+  }
+}
+
+function onSphereJpegComplete(frameId, jpgBytes) {
+  if (!sphereShotWaiter) return false;
+  const waiter = sphereShotWaiter;
+  sphereShotWaiter = null;
+  clearTimeout(waiter.timer);
+  const meta = spherePendingMeta.get(frameId) || null;
+  spherePendingMeta.delete(frameId);
+  waiter.resolve({ frameId, jpgBytes, meta });
+  return true;
+}
+
+function sendSphereCmd(action, qual, expMode, aeAct) {
+  sendOut(new Uint8Array([0x19, action & 0xFF, qual & 0xFF, expMode & 0xFF, aeAct & 0xFF]));
+}
+
+function sendSphereMoveHead(yawDeg, pitchDeg, speed = 560) {
+  const pkt = new Uint8Array(7);
+  pkt[0] = 0x01; // CMD_SET_HEAD
+  setI16(pkt, 1, Math.round(yawDeg * 10));
+  setI16(pkt, 3, Math.round(pitchDeg * 10));
+  setU16(pkt, 5, speed);
+  sendOut(pkt);
+}
+
+function buildSpherePlan(mode) {
+  if (mode === 'pano') {
+    // 9-shot wide ~305° horizon panorama starting dead-center for clean AE/AWB metering
+    return [
+      { yaw:    0, pitch: 8 },
+      { yaw:   30, pitch: 8 },
+      { yaw:   60, pitch: 8 },
+      { yaw:   90, pitch: 8 },
+      { yaw:  120, pitch: 8 },
+      { yaw:  -30, pitch: 8 },
+      { yaw:  -60, pitch: 8 },
+      { yaw:  -90, pitch: 8 },
+      { yaw: -120, pitch: 8 },
+    ];
+  }
+  // Full Dome (~305° horizontal × ~110° vertical upper hemisphere, serpentine path, 24 shots)
+  return [
+    // Center anchor + Ring 0 right (pitch 6°)
+    { yaw:    0, pitch:  6 },
+    { yaw:   30, pitch:  6 },
+    { yaw:   60, pitch:  6 },
+    { yaw:   90, pitch:  6 },
+    { yaw:  120, pitch:  6 },
+    // Ring 1 serpentine right -> left (pitch 33°, 8 shots)
+    { yaw:  120, pitch: 33 },
+    { yaw:   86, pitch: 33 },
+    { yaw:   52, pitch: 33 },
+    { yaw:   17, pitch: 33 },
+    { yaw:  -17, pitch: 33 },
+    { yaw:  -52, pitch: 33 },
+    { yaw:  -86, pitch: 33 },
+    { yaw: -120, pitch: 33 },
+    // Ring 0 left (pitch 6°, 4 shots)
+    { yaw: -120, pitch:  6 },
+    { yaw:  -90, pitch:  6 },
+    { yaw:  -60, pitch:  6 },
+    { yaw:  -30, pitch:  6 },
+    // Ring 2 left -> right (pitch 60°, 5 shots — wider yaw spacing by 1/cos(60°))
+    { yaw: -108, pitch: 60 },
+    { yaw:  -54, pitch: 60 },
+    { yaw:    0, pitch: 60 },
+    { yaw:   54, pitch: 60 },
+    { yaw:  108, pitch: 60 },
+    // Zenith cap (pitch 85°, 2 orthogonal orientations)
+    { yaw:   45, pitch: 85 },
+    { yaw:  -45, pitch: 85 },
+  ];
+}
+
+async function decodeJpegToShotData(jpgBytes) {
+  const blob = new Blob([jpgBytes], { type: 'image/jpeg' });
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const im = new Image();
+      im.onload = () => resolve(im);
+      im.onerror = () => reject(new Error('JPEG decode failed'));
+      im.src = url;
+    });
+    const w = img.naturalWidth || 640;
+    const h = img.naturalHeight || 480;
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0, w, h);
+    const rgba = ctx.getImageData(0, 0, w, h).data;
+
+    // 160x120 grayscale proxy for ultra-fast NCC seam alignment
+    const gw = 160, gh = 120;
+    const gc = document.createElement('canvas');
+    gc.width = gw; gc.height = gh;
+    const gctx = gc.getContext('2d', { willReadFrequently: true });
+    gctx.drawImage(c, 0, 0, gw, gh);
+    const gRgba = gctx.getImageData(0, 0, gw, gh).data;
+    const gray160 = new Float32Array(gw * gh);
+    for (let i = 0, p = 0; i < gray160.length; i++, p += 4) {
+      gray160[i] = 0.299 * gRgba[p] + 0.587 * gRgba[p + 1] + 0.114 * gRgba[p + 2];
+    }
+    return { rgba, w, h, gray160, gw, gh };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function waitForOneSphereShot(timeoutMs = 5500) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      if (sphereShotWaiter) {
+        sphereShotWaiter = null;
+        reject(new Error('Shot timeout'));
+      }
+    }, timeoutMs);
+    sphereShotWaiter = { resolve, reject, timer };
+  });
+}
+
+function stopPhotosphere() {
+  sphereAbort = true;
+  if (sphereShotWaiter) {
+    clearTimeout(sphereShotWaiter.timer);
+    sphereShotWaiter.reject(new Error('Cancelled'));
+    sphereShotWaiter = null;
+  }
+  if (isConnected()) {
+    sendSphereCmd(0, 88, 0, 2);
+  }
+  sphereRunning = false;
+  updateSphereButtons();
+  if ($('camRecDot')) $('camRecDot').className = 'rec-dot';
+  if ($('camLiveLabel')) $('camLiveLabel').textContent = sphereShots.length > 0 ? '360° VIEW' : 'SPHERE';
+  setSphereStatus(sphereShots.length > 0 ? `Stopped · ${sphereShots.length} shots stitched (drag to explore)` : 'Stopped', 0);
+}
+
+async function startPhotosphere(mode) {
+  if (!isConnected()) {
+    setSphereStatus('Connect BLE first!', 0);
+    return;
+  }
+  if (sphereRunning) return;
+
+  sphereRunning = true;
+  sphereAbort = false;
+  sphereShots = [];
+  spherePendingMeta.clear();
+  curScreenMode = 4;
+  updateSphereButtons();
+
+  const plan = buildSpherePlan(mode);
+  const expMode = parseInt($('sphereExpSelect')?.value || '0', 10) & 0x03;
+  const lockAe = !!$('chkSphereAeLock')?.checked;
+  const qual = 88;
+
+  if ($('camRecDot')) $('camRecDot').className = 'rec-dot live';
+  if ($('camLiveLabel')) $('camLiveLabel').textContent = 'CAPTURING';
+  if ($('camMetaPill')) $('camMetaPill').textContent = `0/${plan.length}`;
+  if ($('camImg')) $('camImg').style.display = 'none';
+  if ($('camPlaceholder')) $('camPlaceholder').style.display = 'none';
+  sphereCanvas.style.display = 'block';
+
+  // Init camera in Full VGA 640x480 Trigger Mode and move to Shot #1
+  setSphereStatus('Initializing GC0308 Full VGA (640×480)...', 2);
+  sendSphereCmd(1, qual, expMode, 0);
+  sendSphereMoveHead(plan[0].yaw, plan[0].pitch, 520);
+  await new Promise(r => setTimeout(r, 1250));
+
+  let prevYaw = plan[0].yaw;
+  let prevPitch = plan[0].pitch;
+
+  try {
+    for (let idx = 0; idx < plan.length; idx++) {
+      if (sphereAbort || !isConnected()) break;
+      const wp = plan[idx];
+      const travel = Math.max(Math.abs(wp.yaw - prevYaw), Math.abs(wp.pitch - prevPitch));
+      if (idx > 0) {
+        sendSphereMoveHead(wp.yaw, wp.pitch, 560);
+        const settleMs = Math.max(380, Math.min(880, Math.round(320 + travel * 4.5)));
+        setSphereStatus(`Moving to ${wp.yaw >= 0 ? '+' : ''}${wp.yaw}°, ${wp.pitch}° (${idx + 1}/${plan.length})...`, ((idx + 0.2) / plan.length) * 90);
+        await new Promise(r => setTimeout(r, settleMs));
+      }
+      if (sphereAbort || !isConnected()) break;
+
+      // Shot #1 locks AE/AGC/AWB right after metering if AE Lock is checked
+      const aeAct = (idx === 0 && lockAe) ? 1 : 0;
+      let res = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (sphereAbort) break;
+        setSphereStatus(`Capturing ${idx + 1}/${plan.length} (${wp.yaw >= 0 ? '+' : ''}${wp.yaw}°, ${wp.pitch}°)...`, ((idx + 0.5) / plan.length) * 90);
+        const pShot = waitForOneSphereShot(5500);
+        sendSphereCmd(2, qual, expMode, aeAct);
+        try {
+          res = await pShot;
+          break;
+        } catch (err) {
+          if (sphereAbort || attempt === 1) throw err;
+        }
+      }
+      if (!res || sphereAbort) break;
+
+      const decoded = await decodeJpegToShotData(res.jpgBytes);
+      const measYaw = res.meta ? res.meta.yawDeg : wp.yaw;
+      const measPitch = res.meta ? res.meta.pitchDeg : wp.pitch;
+      const shot = {
+        ...decoded,
+        yawDeg: measYaw,
+        pitchDeg: measPitch,
+        cmdYaw: wp.yaw,
+        cmdPitch: wp.pitch,
+        dYaw: 0,
+        dPitch: 0,
+        gR: 1, gG: 1, gB: 1,
+        kb: res.jpgBytes.length / 1024
+      };
+      sphereShots.push(shot);
+      prevYaw = wp.yaw;
+      prevPitch = wp.pitch;
+
+      // Smoothly aim the live 360° viewer toward the newly captured shot & update preview!
+      const yawSign = $('chkSphereFlipYaw')?.checked ? -1 : 1;
+      sphereViewYaw = (measYaw * yawSign) * Math.PI / 180;
+      sphereViewPitch = Math.max(-1.2, Math.min(1.35, measPitch * Math.PI / 180));
+      if ($('camMetaPill')) $('camMetaPill').textContent = `${idx + 1}/${plan.length} · ${shot.kb.toFixed(0)}KB`;
+      setSphereStatus(`Captured ${idx + 1}/${plan.length} (${measYaw.toFixed(1)}°, ${measPitch.toFixed(1)}° · ${shot.kb.toFixed(0)} KB)`, ((idx + 1) / plan.length) * 90);
+      stitchSpherePreview(false);
+    }
+
+    // Unlock AE/AWB and return StackChan smoothly to Home
+    if (isConnected()) {
+      sendSphereCmd(0, qual, expMode, 2);
+      sendSphereMoveHead(0, 22, 480);
+    }
+
+    if (!sphereAbort && sphereShots.length >= 2) {
+      setSphereStatus(`Aligning ${sphereShots.length} shots & blending seams...`, 94);
+      await new Promise(r => setTimeout(r, 30));
+      const alignInfo = alignSphereShots();
+      if ($('chkSphereExpMatch')?.checked) equalizeSphereExposure();
+      stitchSpherePreview(false);
+      sphereViewYaw = 0;
+      sphereViewPitch = 0.25;
+      renderSphereViewer();
+      setSphereStatus(`Done! ${sphereShots.length} shots · ${alignInfo} · Drag to look around!`, 100);
+    } else if (!sphereAbort && sphereShots.length === 1) {
+      stitchSpherePreview(false);
+      setSphereStatus('1 shot captured.', 100);
+    }
+  } catch (err) {
+    if (!sphereAbort) {
+      setSphereStatus(`Capture error: ${err.message} (${sphereShots.length} shots kept)`, 0);
+      if (isConnected()) sendSphereCmd(0, qual, expMode, 2);
+      if (sphereShots.length > 0) stitchSpherePreview(false);
+    }
+  } finally {
+    sphereRunning = false;
+    updateSphereButtons();
+    if ($('camRecDot')) $('camRecDot').className = 'rec-dot';
+    if ($('camLiveLabel')) $('camLiveLabel').textContent = sphereShots.length > 0 ? '360° VIEW' : 'SPHERE';
+  }
+}
+
+// Compute camera basis vectors (f=forward, r=right, u=up) for (yawRad, pitchRad)
+function sphereCamBasis(yawRad, pitchRad) {
+  const cy = Math.cos(yawRad), sy = Math.sin(yawRad);
+  const cp = Math.cos(pitchRad), sp = Math.sin(pitchRad);
+  return {
+    fx: cp * sy, fy: sp,  fz: cp * cy,
+    rx: cy,      ry: 0,   rz: -sy,
+    ux: -sp * sy, uy: cp, uz: -sp * cy,
+  };
+}
+
+function getSphereFocalPx(imgW) {
+  const hfovDeg = parseFloat($('sphereFovSlider')?.value || '51');
+  const halfRad = (hfovDeg * 0.5) * Math.PI / 180;
+  return (imgW * 0.5) / Math.tan(halfRad);
+}
+
+// Automatic coarse-to-fine NCC seam alignment in spherical (dYaw, dPitch) space
+function alignSphereShots() {
+  const n = sphereShots.length;
+  if (n < 2) return 'No overlap';
+  const yawSign = $('chkSphereFlipYaw')?.checked ? -1 : 1;
+  const f160 = getSphereFocalPx(160);
+  const gw = 160, gh = 120;
+
+  function sampleGray(shot, u, v) {
+    const x0 = Math.floor(u), y0 = Math.floor(v);
+    if (x0 < 0 || y0 < 0 || x0 >= gw - 1 || y0 >= gh - 1) return -1;
+    const fx = u - x0, fy = v - y0;
+    const g = shot.gray160;
+    const i00 = y0 * gw + x0;
+    const a = g[i00] * (1 - fx) + g[i00 + 1] * fx;
+    const b = g[i00 + gw] * (1 - fx) + g[i00 + gw + 1] * fx;
+    return a * (1 - fy) + b * fy;
+  }
+
+  // Pairwise overlap measurements
+  const edges = [];
+  const deg2rad = Math.PI / 180;
+  for (let i = 0; i < n; i++) {
+    const si = sphereShots[i];
+    const yi = (si.yawDeg * yawSign) * deg2rad;
+    const pi = si.pitchDeg * deg2rad;
+    const bi = sphereCamBasis(yi, pi);
+
+    for (let j = i + 1; j < n; j++) {
+      const sj = sphereShots[j];
+      const yj = (sj.yawDeg * yawSign) * deg2rad;
+      const pj = sj.pitchDeg * deg2rad;
+      const bj = sphereCamBasis(yj, pj);
+      const dotF = bi.fx * bj.fx + bi.fy * bj.fy + bi.fz * bj.fz;
+      if (dotF < 0.72) continue; // > ~44 deg apart -> insufficient overlap
+
+      // Collect sample rays in shot i that also project inside shot j
+      const samples = [];
+      for (let gy = 14; gy <= gh - 14; gy += 11) {
+        for (let gx = 16; gx <= gw - 16; gx += 14) {
+          const cx = (gx - gw * 0.5) / f160;
+          const cy = (gh * 0.5 - gy) / f160;
+          const invL = 1 / Math.hypot(cx, cy, 1);
+          const dx = (bi.fx + cx * bi.rx + cy * bi.ux) * invL;
+          const dy = (bi.fy + cx * bi.ry + cy * bi.uy) * invL;
+          const dz = (bi.fz + cx * bi.rz + cy * bi.uz) * invL;
+          const cz = dx * bj.fx + dy * bj.fy + dz * bj.fz;
+          if (cz <= 0.35) continue;
+          const uj = gw * 0.5 + f160 * ((dx * bj.rx + dy * bj.ry + dz * bj.rz) / cz);
+          const vj = gh * 0.5 - f160 * ((dx * bj.ux + dy * bj.uy + dz * bj.uz) / cz);
+          if (uj >= 12 && uj <= gw - 13 && vj >= 12 && vj <= gh - 13) {
+            samples.push({ dx, dy, dz, valI: si.gray160[gy * gw + gx] });
+          }
+        }
+      }
+      if (samples.length < 18) continue;
+
+      // Check texture variance in shot i overlap (skip flat blank walls/ceilings)
+      let meanI = 0;
+      for (const s of samples) meanI += s.valI;
+      meanI /= samples.length;
+      let varI = 0;
+      for (const s of samples) { const d = s.valI - meanI; varI += d * d; }
+      if (varI / samples.length < 45) continue;
+
+      const evalNcc = (dyDeg, dpDeg) => {
+        const bTest = sphereCamBasis(yj + dyDeg * deg2rad, pj + dpDeg * deg2rad);
+        let sumJ = 0, cnt = 0;
+        const valsJ = new Float32Array(samples.length);
+        for (let k = 0; k < samples.length; k++) {
+          const s = samples[k];
+          const cz = s.dx * bTest.fx + s.dy * bTest.fy + s.dz * bTest.fz;
+          if (cz <= 0.3) return -1;
+          const uj = gw * 0.5 + f160 * ((s.dx * bTest.rx + s.dy * bTest.ry + s.dz * bTest.rz) / cz);
+          const vj = gh * 0.5 - f160 * ((s.dx * bTest.ux + s.dy * bTest.uy + s.dz * bTest.uz) / cz);
+          const v = sampleGray(sj, uj, vj);
+          if (v < 0) return -1;
+          valsJ[k] = v;
+          sumJ += v;
+          cnt++;
+        }
+        if (cnt < 16) return -1;
+        const meanJ = sumJ / cnt;
+        let num = 0, denJ = 0;
+        for (let k = 0; k < samples.length; k++) {
+          const di = samples[k].valI - meanI;
+          const dj = valsJ[k] - meanJ;
+          num += di * dj;
+          denJ += dj * dj;
+        }
+        if (denJ < 30 * cnt) return -1;
+        return num / Math.sqrt(varI * denJ);
+      };
+
+      // Coarse search +-4.5 deg (step 0.75 deg) -> Fine search +-0.9 deg (step 0.15 deg)
+      let bestDy = 0, bestDp = 0, bestNcc = evalNcc(0, 0);
+      const cosP = Math.max(0.25, Math.cos(pj));
+      const yawRange = Math.min(8.0, 4.5 / cosP);
+      const yawStep = Math.min(1.2, 0.75 / cosP);
+      for (let dp = -4.5; dp <= 4.501; dp += 0.75) {
+        for (let dy = -yawRange; dy <= yawRange + 0.001; dy += yawStep) {
+          const ncc = evalNcc(dy, dp);
+          if (ncc > bestNcc) { bestNcc = ncc; bestDy = dy; bestDp = dp; }
+        }
+      }
+      const cDy = bestDy, cDp = bestDp;
+      for (let dp = cDp - 0.9; dp <= cDp + 0.901; dp += 0.15) {
+        for (let dy = cDy - yawStep; dy <= cDy + yawStep + 0.001; dy += Math.max(0.15, yawStep * 0.2)) {
+          const ncc = evalNcc(dy, dp);
+          if (ncc > bestNcc) { bestNcc = ncc; bestDy = dy; bestDp = dp; }
+        }
+      }
+
+      if (bestNcc >= 0.48) {
+        // Note: shifting j by (bestDy, bestDp) makes j match i, i.e. (dYaw[j] - dYaw[i]) ≈ bestDy
+        edges.push({ i, j, dy: bestDy, dp: bestDp, w: Math.pow(bestNcc, 2) });
+      }
+    }
+  }
+
+  // Global least-squares relaxation anchored at shot 0 with gentle spring prior toward encoder angles
+  const dYaw = new Float64Array(n);
+  const dPitch = new Float64Array(n);
+  const wPrior = 0.08;
+  for (let iter = 0; iter < 35; iter++) {
+    for (let k = 1; k < n; k++) {
+      let numY = 0, numP = 0, den = wPrior;
+      for (const e of edges) {
+        if (e.j === k) {
+          numY += e.w * (dYaw[e.i] + e.dy);
+          numP += e.w * (dPitch[e.i] + e.dp);
+          den += e.w;
+        } else if (e.i === k) {
+          numY += e.w * (dYaw[e.j] - e.dy);
+          numP += e.w * (dPitch[e.j] - e.dp);
+          den += e.w;
+        }
+      }
+      dYaw[k] = Math.max(-7, Math.min(7, numY / den));
+      dPitch[k] = Math.max(-6, Math.min(6, numP / den));
+    }
+  }
+
+  let avgShift = 0;
+  for (let k = 0; k < n; k++) {
+    sphereShots[k].dYaw = dYaw[k];
+    sphereShots[k].dPitch = dPitch[k];
+    avgShift += Math.hypot(dYaw[k], dPitch[k]);
+  }
+  avgShift /= n;
+  return `${edges.length} seams aligned (avg ${avgShift.toFixed(1)}°)`;
+}
+
+// Per-shot RGB gain equalization across overlapping pairs
+function equalizeSphereExposure() {
+  const n = sphereShots.length;
+  if (n < 2) return;
+  const yawSign = $('chkSphereFlipYaw')?.checked ? -1 : 1;
+  const deg2rad = Math.PI / 180;
+  const fPx = getSphereFocalPx(sphereShots[0].w);
+  const pairs = [];
+
+  for (let i = 0; i < n; i++) {
+    const si = sphereShots[i];
+    const bi = sphereCamBasis((si.yawDeg * yawSign + si.dYaw) * deg2rad, (si.pitchDeg + si.dPitch) * deg2rad);
+    for (let j = i + 1; j < n; j++) {
+      const sj = sphereShots[j];
+      const bj = sphereCamBasis((sj.yawDeg * yawSign + sj.dYaw) * deg2rad, (sj.pitchDeg + sj.dPitch) * deg2rad);
+      if (bi.fx * bj.fx + bi.fy * bj.fy + bi.fz * bj.fz < 0.72) continue;
+
+      let rI = 0, gI = 0, bI = 0, rJ = 0, gJ = 0, bJ = 0, cnt = 0;
+      const mX = Math.max(6, Math.round(si.w * 0.07));
+      const mY = Math.max(6, Math.round(si.h * 0.08));
+      const sX = Math.max(8, Math.round(si.w / 18));
+      const sY = Math.max(8, Math.round(si.h / 14));
+      for (let vy = mY; vy < si.h - mY; vy += sY) {
+        for (let vx = mX; vx < si.w - mX; vx += sX) {
+          const cx = (vx - si.w * 0.5) / fPx;
+          const cy = (si.h * 0.5 - vy) / fPx;
+          const invL = 1 / Math.hypot(cx, cy, 1);
+          const dx = (bi.fx + cx * bi.rx + cy * bi.ux) * invL;
+          const dy = (bi.fy + cx * bi.ry + cy * bi.uy) * invL;
+          const dz = (bi.fz + cx * bi.rz + cy * bi.uz) * invL;
+          const cz = dx * bj.fx + dy * bj.fy + dz * bj.fz;
+          if (cz <= 0.35) continue;
+          const uj = Math.round(sj.w * 0.5 + fPx * ((dx * bj.rx + dy * bj.ry + dz * bj.rz) / cz));
+          const vj = Math.round(sj.h * 0.5 - fPx * ((dx * bj.ux + dy * bj.uy + dz * bj.uz) / cz));
+          if (uj < mX || uj >= sj.w - mX || vj < mY || vj >= sj.h - mY) continue;
+          const pi = (vy * si.w + vx) * 4;
+          const pj = (vj * sj.w + uj) * 4;
+          // Skip saturated highlights or crushed shadows
+          const li = si.rgba[pi] + si.rgba[pi + 1] + si.rgba[pi + 2];
+          const lj = sj.rgba[pj] + sj.rgba[pj + 1] + sj.rgba[pj + 2];
+          if (li < 40 || li > 720 || lj < 40 || lj > 720) continue;
+          rI += si.rgba[pi]; gI += si.rgba[pi + 1]; bI += si.rgba[pi + 2];
+          rJ += sj.rgba[pj]; gJ += sj.rgba[pj + 1]; bJ += sj.rgba[pj + 2];
+          cnt++;
+        }
+      }
+      if (cnt >= 10) {
+        pairs.push({
+          i, j, w: Math.min(1, cnt / 35),
+          lr: Math.log((rI + 1) / (rJ + 1)),
+          lg: Math.log((gI + 1) / (gJ + 1)),
+          lb: Math.log((bI + 1) / (bJ + 1)),
+        });
+      }
+    }
+  }
+
+  const logR = new Float64Array(n), logG = new Float64Array(n), logB = new Float64Array(n);
+  const prior = 0.25;
+  for (let it = 0; it < 25; it++) {
+    for (let k = 0; k < n; k++) {
+      let sR = 0, sG = 0, sB = 0, d = prior;
+      for (const p of pairs) {
+        if (p.j === k) { sR += p.w * (logR[p.i] + p.lr); sG += p.w * (logG[p.i] + p.lg); sB += p.w * (logB[p.i] + p.lb); d += p.w; }
+        else if (p.i === k) { sR += p.w * (logR[p.j] - p.lr); sG += p.w * (logG[p.j] - p.lg); sB += p.w * (logB[p.j] - p.lb); d += p.w; }
+      }
+      logR[k] = Math.max(-0.32, Math.min(0.32, sR / d));
+      logG[k] = Math.max(-0.32, Math.min(0.32, sG / d));
+      logB[k] = Math.max(-0.32, Math.min(0.32, sB / d));
+    }
+    // Keep geometric mean gain = 1.0
+    let mR = 0, mG = 0, mB = 0;
+    for (let k = 0; k < n; k++) { mR += logR[k]; mG += logG[k]; mB += logB[k]; }
+    mR /= n; mG /= n; mB /= n;
+    for (let k = 0; k < n; k++) { logR[k] -= mR; logG[k] -= mG; logB[k] -= mB; }
+  }
+  for (let k = 0; k < n; k++) {
+    sphereShots[k].gR = Math.exp(logR[k]);
+    sphereShots[k].gG = Math.exp(logG[k]);
+    sphereShots[k].gB = Math.exp(logB[k]);
+  }
+}
+
+// Fast spherical equirectangular stitcher with bounding-box acceleration & smooth feathering
+function stitchSphereToCanvas(eqW, eqH) {
+  const c = document.createElement('canvas');
+  c.width = eqW; c.height = eqH;
+  const ctx = c.getContext('2d');
+  const outImg = ctx.createImageData(eqW, eqH);
+  const out = outImg.data;
+  const accR = new Float32Array(eqW * eqH);
+  const accG = new Float32Array(eqW * eqH);
+  const accB = new Float32Array(eqW * eqH);
+  const accW = new Float32Array(eqW * eqH);
+
+  const yawSign = $('chkSphereFlipYaw')?.checked ? -1 : 1;
+  const useExp = !!$('chkSphereExpMatch')?.checked;
+  const deg2rad = Math.PI / 180;
+
+  // Precompute sin/cos lookup tables for equirectangular columns & rows
+  const cosLon = new Float32Array(eqW), sinLon = new Float32Array(eqW);
+  for (let x = 0; x < eqW; x++) {
+    const lon = ((x + 0.5) / eqW - 0.5) * Math.PI * 2;
+    cosLon[x] = Math.cos(lon);
+    sinLon[x] = Math.sin(lon);
+  }
+  const cosLat = new Float32Array(eqH), sinLat = new Float32Array(eqH);
+  for (let y = 0; y < eqH; y++) {
+    const lat = (0.5 - (y + 0.5) / eqH) * Math.PI;
+    cosLat[y] = Math.cos(lat);
+    sinLat[y] = Math.sin(lat);
+  }
+
+  for (const s of sphereShots) {
+    const W = s.w, H = s.h, rgba = s.rgba;
+    const fPx = getSphereFocalPx(W);
+    const yawRad = (s.yawDeg * yawSign + s.dYaw) * deg2rad;
+    const pitchRad = (s.pitchDeg + s.dPitch) * deg2rad;
+    const b = sphereCamBasis(yawRad, pitchRad);
+    const gR = useExp ? s.gR : 1.0;
+    const gG = useExp ? s.gG : 1.0;
+    const gB = useExp ? s.gB : 1.0;
+
+    // Estimate equirectangular vertical bounds & horizontal span from 16 perimeter rays
+    let minLat = Math.PI * 0.5, maxLat = -Math.PI * 0.5;
+    let coversPole = (pitchRad > 1.05); // > 60 deg: scan full longitude band near zenith
+    let minLonOff = Math.PI, maxLonOff = -Math.PI;
+    for (let k = 0; k < 16; k++) {
+      const t = (k % 4) / 3;
+      const side = Math.floor(k / 4);
+      const px = (side === 0) ? t * W : (side === 1 ? W : (side === 2 ? (1 - t) * W : 0));
+      const py = (side === 0) ? 0 : (side === 1 ? t * H : (side === 2 ? H : (1 - t) * H));
+      const cx = (px - W * 0.5) / fPx;
+      const cy = (H * 0.5 - py) / fPx;
+      const invL = 1 / Math.hypot(cx, cy, 1);
+      const dx = (b.fx + cx * b.rx + cy * b.ux) * invL;
+      const dy = (b.fy + cx * b.ry + cy * b.uy) * invL;
+      const dz = (b.fz + cx * b.rz + cy * b.uz) * invL;
+      const lat = Math.asin(Math.max(-1, Math.min(1, dy)));
+      if (lat < minLat) minLat = lat;
+      if (lat > maxLat) maxLat = lat;
+      let dLon = Math.atan2(dx, dz) - yawRad;
+      while (dLon > Math.PI) dLon -= Math.PI * 2;
+      while (dLon < -Math.PI) dLon += Math.PI * 2;
+      if (dLon < minLonOff) minLonOff = dLon;
+      if (dLon > maxLonOff) maxLonOff = dLon;
+    }
+    if (coversPole) maxLat = Math.PI * 0.5;
+    const y0 = Math.max(0, Math.floor((0.5 - (maxLat + 0.04) / Math.PI) * eqH));
+    const y1 = Math.min(eqH - 1, Math.ceil((0.5 - (minLat - 0.04) / Math.PI) * eqH));
+
+    // Build X index spans (handles wraparound across +-180 deg seamlessly)
+    let xStart = 0, xCount = eqW;
+    if (!coversPole && (maxLonOff - minLonOff) < Math.PI * 1.6) {
+      const lon0 = yawRad + minLonOff - 0.05;
+      const lon1 = yawRad + maxLonOff + 0.05;
+      xStart = Math.floor(((lon0 / (Math.PI * 2)) + 0.5) * eqW);
+      const xEnd = Math.ceil(((lon1 / (Math.PI * 2)) + 0.5) * eqW);
+      xCount = Math.min(eqW, Math.max(1, xEnd - xStart + 1));
+    }
+
+    const halfW = W * 0.5, halfH = H * 0.5;
+    const invHalfW = 1 / halfW, invHalfH = 1 / halfH;
+
+    for (let y = y0; y <= y1; y++) {
+      const cl = cosLat[y], sl = sinLat[y];
+      const rowOff = y * eqW;
+      for (let xi = 0; xi < xCount; xi++) {
+        const x = ((xStart + xi) % eqW + eqW) % eqW;
+        const dx = cl * sinLon[x];
+        const dy = sl;
+        const dz = cl * cosLon[x];
+
+        const cz = dx * b.fx + dy * b.fy + dz * b.fz;
+        if (cz <= 0.28) continue;
+        const invCz = fPx / cz;
+        const u = halfW + (dx * b.rx + dy * b.ry + dz * b.rz) * invCz;
+        if (u < 1 || u >= W - 2) continue;
+        const v = halfH - (dx * b.ux + dy * b.uy + dz * b.uz) * invCz;
+        if (v < 1 || v >= H - 2) continue;
+
+        // Smooth edge-distance feathering (zero at borders, smooth bell peak at center)
+        const ex = 1 - Math.abs((u - halfW) * invHalfW);
+        const ey = 1 - Math.abs((v - halfH) * invHalfH);
+        const e = ex * ey;
+        const w = e * e * Math.sqrt(e) + 1e-4;
+
+        // Bilinear RGB sample
+        const ix = u | 0, iy = v | 0;
+        const fx = u - ix, fy = v - iy;
+        const o00 = (iy * W + ix) * 4;
+        const o10 = o00 + 4;
+        const o01 = o00 + W * 4;
+        const o11 = o01 + 4;
+        const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
+        const rr = (rgba[o00] * w00 + rgba[o10] * w10 + rgba[o01] * w01 + rgba[o11] * w11) * gR;
+        const gg = (rgba[o00 + 1] * w00 + rgba[o10 + 1] * w10 + rgba[o01 + 1] * w01 + rgba[o11 + 1] * w11) * gG;
+        const bb = (rgba[o00 + 2] * w00 + rgba[o10 + 2] * w10 + rgba[o01 + 2] * w01 + rgba[o11 + 2] * w11) * gB;
+
+        const idx = rowOff + x;
+        accR[idx] += rr * w;
+        accG[idx] += gg * w;
+        accB[idx] += bb * w;
+        accW[idx] += w;
+      }
+    }
+  }
+
+  // Finalize pixels (subtle midnight sky gradient + horizon line for uncaptured areas)
+  for (let y = 0; y < eqH; y++) {
+    const t = y / eqH;
+    const bgR = Math.round(8 + 12 * (1 - Math.abs(t - 0.5) * 2));
+    const bgG = Math.round(13 + 18 * (1 - Math.abs(t - 0.5) * 2));
+    const bgB = Math.round(24 + 28 * (1 - Math.abs(t - 0.5) * 2));
+    const rowOff = y * eqW;
+    for (let x = 0; x < eqW; x++) {
+      const idx = rowOff + x;
+      const p = idx * 4;
+      const w = accW[idx];
+      if (w > 0) {
+        const inv = 1 / w;
+        out[p]     = Math.max(0, Math.min(255, Math.round(accR[idx] * inv)));
+        out[p + 1] = Math.max(0, Math.min(255, Math.round(accG[idx] * inv)));
+        out[p + 2] = Math.max(0, Math.min(255, Math.round(accB[idx] * inv)));
+        out[p + 3] = 255;
+      } else {
+        const grid = ((x % 40 === 0) || (y % 40 === 0)) ? 14 : 0;
+        out[p] = bgR + grid; out[p + 1] = bgG + grid; out[p + 2] = bgB + grid; out[p + 3] = 255;
+      }
+    }
+  }
+  ctx.putImageData(outImg, 0, 0);
+  return c;
+}
+
+function stitchSpherePreview(recalcExp = false) {
+  if (sphereShots.length === 0) return;
+  if (recalcExp && $('chkSphereExpMatch')?.checked) equalizeSphereExposure();
+  sphereEqCanvas = stitchSphereToCanvas(1200, 600);
+  sphereGlTexDirty = true;
+  renderSphereViewer();
+}
+
+function restitchSpherePreview() {
+  if (sphereShots.length === 0) return;
+  stitchSpherePreview(true);
+}
+
+async function realignAndStitchSphere() {
+  if (sphereShots.length < 2 || sphereRunning) return;
+  setSphereStatus('Running NCC seam alignment & exposure match...', 50);
+  await new Promise(r => setTimeout(r, 20));
+  const info = alignSphereShots();
+  if ($('chkSphereExpMatch')?.checked) equalizeSphereExposure();
+  stitchSpherePreview(false);
+  setSphereStatus(`Aligned! ${info}`, 100);
+}
+
+// Hardware-accelerated WebGL 360° equirectangular -> rectilinear sphere viewer (with Canvas 2D fallback)
+function initSphereWebGl() {
+  if (sphereGl) return true;
+  const gl = sphereCanvas.getContext('webgl', { antialias: true, preserveDrawingBuffer: false });
+  if (!gl) return false;
+  const vsSrc = `attribute vec2 aPos; varying vec2 vUv; void main(){ vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }`;
+  const fsSrc = `
+    precision highp float;
+    varying vec2 vUv;
+    uniform sampler2D uTex;
+    uniform float uYaw, uPitch, uFovY, uAspect, uFlat;
+    const float PI = 3.14159265359;
+    void main() {
+      if (uFlat > 0.5) {
+        gl_FragColor = texture2D(uTex, vec2(vUv.x, 1.0 - vUv.y));
+        return;
+      }
+      float tanHalf = tan(uFovY * 0.5);
+      vec2 ndc = vUv * 2.0 - 1.0;
+      vec3 dirCam = normalize(vec3(ndc.x * uAspect * tanHalf, ndc.y * tanHalf, 1.0));
+      float cy = cos(uYaw), sy = sin(uYaw), cp = cos(uPitch), sp = sin(uPitch);
+      vec3 f = vec3(cp * sy, sp, cp * cy);
+      vec3 r = vec3(cy, 0.0, -sy);
+      vec3 u = vec3(-sp * sy, cp, -sp * cy);
+      vec3 d = normalize(dirCam.z * f + dirCam.x * r + dirCam.y * u);
+      float lon = atan(d.x, d.z);
+      float lat = asin(clamp(d.y, -1.0, 1.0));
+      vec2 eqUv = vec2(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI);
+      gl_FragColor = texture2D(uTex, eqUv);
+    }`;
+  const compile = (type, src) => {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    return gl.getShaderParameter(sh, gl.COMPILE_STATUS) ? sh : null;
+  };
+  const vs = compile(gl.VERTEX_SHADER, vsSrc);
+  const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+  if (!vs || !fs) return false;
+  const prog = gl.createProgram();
+  gl.attachShader(prog, vs); gl.attachShader(prog, fs);
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return false;
+
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, 'aPos');
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
+  sphereGl = gl;
+  sphereGlProg = prog;
+  sphereGlTex = tex;
+  return true;
+}
+
+function renderSphereViewer() {
+  if (!sphereCanvas || !sphereEqCanvas || activeRemoteTab !== 'sphere') return;
+  const rect = sphereCanvas.getBoundingClientRect();
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const cw = Math.max(64, Math.round(rect.width * dpr));
+  const ch = Math.max(64, Math.round(rect.height * dpr));
+  if (sphereCanvas.width !== cw || sphereCanvas.height !== ch) {
+    sphereCanvas.width = cw;
+    sphereCanvas.height = ch;
+  }
+
+  if (initSphereWebGl()) {
+    const gl = sphereGl;
+    gl.viewport(0, 0, cw, ch);
+    gl.useProgram(sphereGlProg);
+    gl.bindTexture(gl.TEXTURE_2D, sphereGlTex);
+    if (sphereGlTexDirty) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sphereEqCanvas);
+      sphereGlTexDirty = false;
+    }
+    gl.uniform1f(gl.getUniformLocation(sphereGlProg, 'uYaw'), sphereViewYaw);
+    gl.uniform1f(gl.getUniformLocation(sphereGlProg, 'uPitch'), sphereViewPitch);
+    gl.uniform1f(gl.getUniformLocation(sphereGlProg, 'uFovY'), sphereViewFovDeg * Math.PI / 180);
+    gl.uniform1f(gl.getUniformLocation(sphereGlProg, 'uAspect'), cw / ch);
+    gl.uniform1f(gl.getUniformLocation(sphereGlProg, 'uFlat'), sphereViewMode === 'flat' ? 1.0 : 0.0);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  } else {
+    const ctx = sphereCanvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#070b14';
+      ctx.fillRect(0, 0, cw, ch);
+      ctx.drawImage(sphereEqCanvas, 0, 0, cw, ch);
+    }
+  }
+}
+
+// Interactive 360° drag & scroll-zoom on #sphereCanvas
+let sphereDragId = null, sphereDragX = 0, sphereDragY = 0;
+if (sphereCanvas) {
+  sphereCanvas.addEventListener('pointerdown', (e) => {
+    if (sphereViewMode !== '360' || !sphereEqCanvas) return;
+    sphereDragId = e.pointerId;
+    sphereDragX = e.clientX;
+    sphereDragY = e.clientY;
+    sphereCanvas.setPointerCapture(e.pointerId);
+  });
+  sphereCanvas.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== sphereDragId) return;
+    const dx = e.clientX - sphereDragX;
+    const dy = e.clientY - sphereDragY;
+    sphereDragX = e.clientX;
+    sphereDragY = e.clientY;
+    const sens = (sphereViewFovDeg / 72) * 0.0052;
+    sphereViewYaw -= dx * sens;
+    sphereViewPitch = Math.max(-1.45, Math.min(1.52, sphereViewPitch + dy * sens));
+    renderSphereViewer();
+  });
+  const endSphereDrag = (e) => { if (e.pointerId === sphereDragId) sphereDragId = null; };
+  sphereCanvas.addEventListener('pointerup', endSphereDrag);
+  sphereCanvas.addEventListener('pointercancel', endSphereDrag);
+  sphereCanvas.addEventListener('wheel', (e) => {
+    if (sphereViewMode !== '360' || !sphereEqCanvas) return;
+    e.preventDefault();
+    sphereViewFovDeg = Math.max(32, Math.min(108, sphereViewFovDeg + Math.sign(e.deltaY) * 5));
+    renderSphereViewer();
+  }, { passive: false });
+}
+window.addEventListener('resize', () => { if (activeRemoteTab === 'sphere') renderSphereViewer(); });
+
+// Inject standard Google Photo Sphere GPano XMP APP1 header into JPEG bytes so phones/Google Photos open as 360°!
+function injectPhotoSphereXmp(jpgU8, width, height) {
+  if (jpgU8.length < 4 || jpgU8[0] !== 0xFF || jpgU8[1] !== 0xD8) return jpgU8;
+  const xmpXml =
+    '<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>' +
+    '<x:xmpmeta xmlns:x="adobe:ns:meta/">' +
+    '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">' +
+    '<rdf:Description rdf:about="" xmlns:GPano="http://ns.google.com/photos/1.0/panorama/" ' +
+    'GPano:UsePanoramaViewer="True" GPano:ProjectionType="equirectangular" ' +
+    `GPano:FullPanoWidthPixels="${width}" GPano:FullPanoHeightPixels="${height}" ` +
+    `GPano:CroppedAreaImageWidthPixels="${width}" GPano:CroppedAreaImageHeightPixels="${height}" ` +
+    'GPano:CroppedAreaLeftPixels="0" GPano:CroppedAreaTopPixels="0" ' +
+    'GPano:PoseHeadingDegrees="0.0" GPano:PosePitchDegrees="0.0" GPano:PoseRollDegrees="0.0"/>' +
+    '</rdf:RDF></x:xmpmeta><?xpacket end="w"?>';
+  const enc = new TextEncoder();
+  const hdrBytes = enc.encode('http://ns.adobe.com/xap/1.0/\0');
+  const xmlBytes = enc.encode(xmpXml);
+  const segLen = 2 + hdrBytes.length + xmlBytes.length;
+  const out = new Uint8Array(2 + 2 + segLen + (jpgU8.length - 2));
+  out[0] = 0xFF; out[1] = 0xD8;
+  out[2] = 0xFF; out[3] = 0xE1;
+  out[4] = (segLen >> 8) & 0xFF;
+  out[5] = segLen & 0xFF;
+  out.set(hdrBytes, 6);
+  out.set(xmlBytes, 6 + hdrBytes.length);
+  out.set(jpgU8.subarray(2), 6 + hdrBytes.length + xmlBytes.length);
+  return out;
+}
+
+async function downloadPhotosphereJpg() {
+  if (sphereShots.length === 0) return;
+  setSphereStatus('Rendering full 2048×1024 360° Photo Sphere...', 80);
+  await new Promise(r => setTimeout(r, 20));
+  const hiCanvas = stitchSphereToCanvas(2048, 1024);
+  const blob = await new Promise(res => hiCanvas.toBlob(res, 'image/jpeg', 0.92));
+  const rawU8 = new Uint8Array(await blob.arrayBuffer());
+  const xmpU8 = injectPhotoSphereXmp(rawU8, 2048, 1024);
+  const dlBlob = new Blob([xmpU8], { type: 'image/jpeg' });
+  const a = document.createElement('a');
+  const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  a.href = URL.createObjectURL(dlBlob);
+  a.download = `stackchan-photosphere-${ts}.jpg`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  setSphereStatus(`Saved 2048×1024 360° XMP JPG (${(xmpU8.length / 1024).toFixed(0)} KB)!`, 100);
 }
 </script>
 </body>
