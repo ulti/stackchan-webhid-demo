@@ -402,7 +402,7 @@
 <div id="remoteShell">
 
 <header>
-  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.7rem;font-weight:700;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 6px">v0.9.14</span></h1>
+  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.7rem;font-weight:700;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 6px">v0.9.15</span></h1>
   <div class="row" style="flex-wrap:nowrap">
     <button id="btnConnectBle" class="primary">Connect BLE</button>
     <button id="btnOpenTools" onclick="toggleToolsDrawer(true)">⚙ Tools</button>
@@ -627,7 +627,7 @@
 
       <!-- Firmware Flasher -->
       <div class="card" id="flashCard">
-        <h2><span>Firmware Flasher (v0.9.14 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
+        <h2><span>Firmware Flasher (v0.9.15 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
         <div class="row" style="margin-bottom:8px">
           <button id="btnFlashBle" class="primary" onclick="flashViaBleOta()" disabled>⚡ Flash via BLE OTA</button>
           <button id="btnBootMode" onclick="enterBootloader()" disabled>Reboot to Download</button>
@@ -647,6 +647,21 @@
           <div class="bar green" id="flashBar" style="width:0%"></div>
         </div>
         <div id="flashLog" style="font-family:ui-monospace,Consolas,monospace;font-size:0.7rem;color:var(--muted);background:#090d16;border-radius:8px;padding:7px;max-height:95px;overflow-y:auto;white-space:pre-wrap">Connect BLE and tap "⚡ Flash via BLE OTA" for fast wireless updates (~15s).</div>
+      </div>
+
+      <!-- Servo Zero Calibration -->
+      <div class="card" id="servoCalCard">
+        <h2><span>Servo Zero Calibration (Fix Pitch/Yaw Offset)</span><span id="servoCalStatus">NVS</span></h2>
+        <div style="font-size:0.74rem;color:var(--muted);margin-bottom:8px;line-height:1.4">
+          If StackChan points straight up or won't tilt down: tap <b>1. Release Servos</b>, gently hold the head facing <b>straight forward &amp; level (0°/0°)</b>, then tap <b>2. Set Current as Zero</b>.
+        </div>
+        <div class="row" style="margin-bottom:6px">
+          <button onclick="calibrateServos(0)">🔓 1. Release Servos</button>
+          <button class="primary" onclick="calibrateServos(1)">🎯 2. Set Current as Zero</button>
+        </div>
+        <div class="row">
+          <button onclick="calibrateServos(2)" style="font-size:0.75rem">↺ Reset Factory Zero (460/620 &amp; Reboot)</button>
+        </div>
       </div>
 
       <!-- Connections & Servo / Pet Quick Controls -->
@@ -1594,6 +1609,18 @@ function sendAnim(id) {
 function toggleTorque() {
   torqueOn = !torqueOn;
   sendOut(new Uint8Array([0x0A, torqueOn ? 1 : 0]));
+}
+
+function calibrateServos(action) {
+  if (!isConnected()) return;
+  if (action === 2 && !confirm('Reset saved servo zero positions in NVS to factory defaults (460/620) and reboot StackChan?')) return;
+  sendOut(new Uint8Array([0x18, action & 0xFF]));
+  const st = $('servoCalStatus');
+  if (st) {
+    if (action === 0) st.textContent = 'Servos released — hold head level!';
+    else if (action === 1) st.textContent = 'Saved 0°/0° to NVS!';
+    else if (action === 2) st.textContent = 'Resetting & rebooting...';
+  }
 }
 
 function togglePet() {

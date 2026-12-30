@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <nvs.h>
 #include <M5StackChan.h>
 #include <USB.h>
 #include <USBHID.h>
@@ -1237,6 +1238,43 @@ static void handleHidPacket(const OutPacket& pkt) {
             }
             break;
         }
+        case CMD_CALIBRATE_SERVOS: {
+            uint8_t action = d[1];
+            sAnimCount = 0;
+            sJoyActive = false; sJoyVx = 0; sJoyVy = 0;
+            if (action == 0) {
+                // Step 1: Release servo torque so user can gently pose head facing straight & completely level (0°/0°)
+                sPoseMoveQuietUntilMs = now + 30000;
+                sTorqueOn = false;
+                M5StackChan.Motion.setTorqueEnabled(false);
+                setSpeech("Pose level -> Tap Set Zero", 8000);
+            } else if (action == 1) {
+                // Step 2: Save current physical yaw & pitch encoder positions as 0°/0° in NVS ("servo"), then move to Home!
+                M5StackChan.Motion.setCurrentPostionAsHome();
+                sTorqueOn = true;
+                M5StackChan.Motion.setTorqueEnabled(true);
+                M5StackChan.Motion.setAutoAngleSyncEnabled(true);
+                M5StackChan.Motion.move(0, 220, 400);
+                M5StackChan.Motion.setAutoAngleSyncEnabled(false);
+                sPoseBasePitch = 220;
+                sPoseBaseInit = true;
+                sPoseMoveQuietUntilMs = now + 1500;
+                playSoundPreset(SND_HAPPY);
+                setSpeech("Servos Calibrated!", 3000);
+            } else if (action == 2) {
+                // Erase NVS "servo" namespace so M5StackChan restores factory default zero_pos (460/620) on reboot
+                nvs_handle_t h = 0;
+                if (nvs_open("servo", NVS_READWRITE, &h) == ESP_OK) {
+                    nvs_erase_all(h);
+                    nvs_commit(h);
+                    nvs_close(h);
+                }
+                setSpeech("Resetting Servo Zero...", 1500);
+                delay(250);
+                ESP.restart();
+            }
+            break;
+        }
         case CMD_ENTER_BOOT: {
             if (d[1] == 0xB0 && d[2] == 0x07) {
                 if (sSecCam.isCamRunning()) sSecCam.pauseForOta();
@@ -1811,7 +1849,7 @@ void setup() {
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
     playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan v0.9.14", 3000);
+    setSpeech("StackChan v0.9.15", 3000);
 }
 
 void loop() {
