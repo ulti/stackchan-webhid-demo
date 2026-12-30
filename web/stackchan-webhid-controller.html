@@ -402,7 +402,7 @@
 <div id="remoteShell">
 
 <header>
-  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.7rem;font-weight:700;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 6px">v0.9.15</span></h1>
+  <h1><span class="dot" id="statusDot"></span> StackChan <span style="font-size:0.7rem;font-weight:700;color:var(--accent);background:#162338;border:1px solid #2b446b;border-radius:999px;padding:2px 6px">v0.9.16</span></h1>
   <div class="row" style="flex-wrap:nowrap">
     <button id="btnConnectBle" class="primary">Connect BLE</button>
     <button id="btnOpenTools" onclick="toggleToolsDrawer(true)">⚙ Tools</button>
@@ -536,28 +536,31 @@
 
   <!-- Security Camera Deck -->
   <div id="deck-cam" class="deck-pane">
-    <div class="grid-3" style="margin-bottom:6px">
-      <button id="btnCamPower" class="active" onclick="toggleSecCamPower()" disabled>📹 Cam: ON</button>
-      <button id="btnCamLeds" onclick="toggleSecCamLeds()" disabled>💡 LEDs: OFF</button>
-      <button id="btnCamScreen" class="active" onclick="toggleSecCamScreen()" disabled>🖥 Screen: ON</button>
+    <div class="row" style="justify-content:space-between;flex-wrap:nowrap;gap:5px;margin-bottom:5px">
+      <button id="btnCamPower" class="active" onclick="toggleSecCamPower()" disabled style="flex:1;padding:6px 4px;font-size:0.73rem">📹 Cam: ON</button>
+      <button id="btnCamLeds" onclick="toggleSecCamLeds()" disabled style="flex:1;padding:6px 4px;font-size:0.73rem">💡 LEDs: OFF</button>
+      <button id="btnCamScreen" class="active" onclick="toggleSecCamScreen()" disabled style="flex:1;padding:6px 4px;font-size:0.73rem">🖥 Scr: ON</button>
+      <button id="btnCamMirror" onclick="toggleSecCamMirror()" disabled style="padding:6px 7px;font-size:0.73rem" title="Mirror X">⇄</button>
+      <button id="btnCamFlip" onclick="toggleSecCamFlip()" disabled style="padding:6px 7px;font-size:0.73rem" title="Flip Y">⇅</button>
     </div>
-    <div class="row" style="justify-content:space-between">
-      <select id="camResSelect" onchange="sendSecCamConfig()" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:5px;font-size:0.76rem">
-        <option value="0" selected>160×120 Fast</option>
-        <option value="1">320×240 Sharp</option>
+    <div class="row" style="justify-content:space-between;flex-wrap:nowrap;gap:5px;margin-bottom:5px">
+      <button id="btnCamPreFast" class="active" onclick="setCamPreset(0, 25)" style="flex:1;padding:5px 4px;font-size:0.72rem" title="160×120 Q25 — Highest FPS">⚡ Fast</button>
+      <button id="btnCamPreSharp" onclick="setCamPreset(1, 55)" style="flex:1;padding:5px 4px;font-size:0.72rem" title="320×240 Q55 — Balanced Sharp">⚖ Sharp</button>
+      <button id="btnCamPreFull" onclick="setCamPreset(2, 90)" style="flex:1;padding:5px 4px;font-size:0.72rem" title="640×480 Q90 — Full Native Sensor Quality">✨ Full VGA</button>
+      <select id="camExpSelect" onchange="onCamExpChanged()" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:4px 5px;font-size:0.72rem">
+        <option value="0" selected>☀ 3×</option>
+        <option value="1">🌙 4×</option>
+        <option value="2">🌤 1×</option>
       </select>
-      <select id="camQualSelect" onchange="sendSecCamConfig()" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:5px;font-size:0.76rem">
-        <option value="20">Q20</option>
-        <option value="30" selected>Q30</option>
-        <option value="45">Q45</option>
+    </div>
+    <div class="row" style="justify-content:space-between;flex-wrap:nowrap;gap:6px">
+      <select id="camResSelect" onchange="onCamManualQualityChange()" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:4px 5px;font-size:0.72rem">
+        <option value="0" selected>160×120</option>
+        <option value="1">320×240</option>
+        <option value="2">640×480</option>
       </select>
-      <select id="camExpSelect" onchange="onCamExpChanged()" style="background:#0e1422;color:var(--text);border:1px solid #2c3d5e;border-radius:8px;padding:5px;font-size:0.76rem">
-        <option value="0" selected>☀ Bright 3×</option>
-        <option value="1">🌙 Night 4×</option>
-        <option value="2">🌤 Normal</option>
-      </select>
-      <button id="btnCamMirror" onclick="toggleSecCamMirror()" disabled style="padding:5px 8px">⇄</button>
-      <button id="btnCamFlip" onclick="toggleSecCamFlip()" disabled style="padding:5px 8px">⇅</button>
+      <label style="font-size:0.7rem;color:var(--muted);white-space:nowrap">Qual <b id="camQualVal" style="color:var(--text)">Q25</b></label>
+      <input type="range" id="camQualSlider" min="15" max="95" step="5" value="25" oninput="onCamQualSliderInput(this.value)" onchange="onCamManualQualityChange()" style="flex:1;height:16px" />
     </div>
     <button id="btnSecCamMode" style="display:none"></button>
   </div>
@@ -627,7 +630,7 @@
 
       <!-- Firmware Flasher -->
       <div class="card" id="flashCard">
-        <h2><span>Firmware Flasher (v0.9.15 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
+        <h2><span>Firmware Flasher (v0.9.16 · Turbo BLE OTA &amp; USB)</span><span id="flashStatus">Ready</span></h2>
         <div class="row" style="margin-bottom:8px">
           <button id="btnFlashBle" class="primary" onclick="flashViaBleOta()" disabled>⚡ Flash via BLE OTA</button>
           <button id="btnBootMode" onclick="enterBootloader()" disabled>Reboot to Download</button>
@@ -1696,7 +1699,8 @@ function updateSecCamUi() {
   if ($('btnCamMirror')) $('btnCamMirror').className = secCamMirror ? 'active' : '';
   if ($('btnCamFlip'))   $('btnCamFlip').className   = secCamFlip ? 'active' : '';
 
-  const resStr = (!inCall && $('camResSelect')?.value === '1') ? '320×240' : '160×120';
+  const resVal = inCall ? 0 : parseInt($('camResSelect')?.value || '0', 10);
+  const resStr = resVal === 2 ? '640×480' : (resVal === 1 ? '320×240' : '160×120');
   if ($('camMetaPill')) $('camMetaPill').textContent = (inCam || inCall) ? resStr : (touchControlMode === 'relative' ? 'JOYSTICK' : 'DIRECT');
 
   if (inCall) {
@@ -1756,9 +1760,40 @@ function resetCamViewerState(label = 'Standby') {
   if ($('camStats')) $('camStats').textContent = label;
 }
 
+let camQualDebounce = null;
+
+function updateCamPresetHighlight() {
+  const res = parseInt($('camResSelect')?.value || '0', 10);
+  const q = parseInt($('camQualSlider')?.value || '25', 10);
+  if ($('btnCamPreFast'))  $('btnCamPreFast').classList.toggle('active', res === 0 && q <= 35);
+  if ($('btnCamPreSharp')) $('btnCamPreSharp').classList.toggle('active', res === 1 && q >= 40 && q <= 75);
+  if ($('btnCamPreFull'))  $('btnCamPreFull').classList.toggle('active', res === 2 && q >= 75);
+}
+
+function setCamPreset(res, qual) {
+  if ($('camResSelect')) $('camResSelect').value = String(res);
+  if ($('camQualSlider')) $('camQualSlider').value = String(qual);
+  if ($('camQualVal')) $('camQualVal').textContent = 'Q' + qual;
+  updateCamPresetHighlight();
+  sendSecCamConfig();
+}
+
+function onCamQualSliderInput(val) {
+  if ($('camQualVal')) $('camQualVal').textContent = 'Q' + val;
+  updateCamPresetHighlight();
+  if (camQualDebounce) clearTimeout(camQualDebounce);
+  camQualDebounce = setTimeout(() => sendSecCamConfig(), 120);
+}
+
+function onCamManualQualityChange() {
+  if (camQualDebounce) { clearTimeout(camQualDebounce); camQualDebounce = null; }
+  updateCamPresetHighlight();
+  sendSecCamConfig();
+}
+
 function sendSecCamConfig() {
-  const res = parseInt($('camResSelect')?.value || '0', 10) ? 1 : 0;
-  const qual = parseInt($('camQualSelect')?.value || '30', 10);
+  const res = Math.max(0, Math.min(2, parseInt($('camResSelect')?.value || '0', 10)));
+  const qual = Math.max(10, Math.min(95, parseInt($('camQualSlider')?.value || '25', 10)));
   const expMode = parseInt($('camExpSelect')?.value || '0', 10) & 0x03;
   const ori = (secCamMirror ? 1 : 0) | (secCamFlip ? 2 : 0) | (expMode << 2);
   sendOut(new Uint8Array([
@@ -2192,6 +2227,7 @@ function onCamStatusPacket(flags, err16, qual) {
   const ledsOn = !!(flags & 2);
   const scrOn  = !!(flags & 4);
   const isQvga = !!(flags & 8);
+  const isVga  = !!(flags & 64);
   if (curScreenMode === 4 || curScreenMode === 5) {
     if (err16 !== 0) {
       $('camStats').textContent = `Cam Init Err 0x${err16.toString(16)}`;
@@ -2205,7 +2241,8 @@ function onCamStatusPacket(flags, err16, qual) {
       $('camLiveLabel').textContent = 'CAM OFF';
       $('camRecDot').className = 'rec-dot';
     } else {
-      $('camMetaPill').textContent = `${(curScreenMode === 4 && isQvga) ? '320×240' : '160×120'} · Q${qual}`;
+      const rStr = (curScreenMode === 4) ? (isVga ? '640×480' : (isQvga ? '320×240' : '160×120')) : '160×120';
+      $('camMetaPill').textContent = `${rStr} · Q${qual}`;
     }
     void scrOn;
   }
@@ -2243,11 +2280,13 @@ function onCamJpegChunk(frameId, totalLen, pktOff, data) {
         camFpsCount = 0;
         camFpsWindowMs = now;
       }
-      const resStr = (curScreenMode === 4 && $('camResSelect')?.value === '1') ? '320×240' : '160×120';
+      const rVal = (curScreenMode === 4) ? parseInt($('camResSelect')?.value || '0', 10) : 0;
+      const resStr = rVal === 2 ? '640×480' : (rVal === 1 ? '320×240' : '160×120');
+      const fpsStr = camLastFps > 0 ? `${camLastFps.toFixed(1)} fps · ` : '';
       $('camRecDot').className = 'rec-dot live';
       $('camLiveLabel').textContent = curScreenMode === 5 ? 'CALL' : 'LIVE';
-      $('camMetaPill').textContent = `${resStr} · ${(jpg.length / 1024).toFixed(1)} KB`;
-      $('camStats').textContent = `${curScreenMode === 5 ? 'Bot→Phone: ' : ''}${camLastFps > 0 ? camLastFps.toFixed(1) + ' fps · ' : ''}${(jpg.length / 1024).toFixed(1)} KB`;
+      $('camMetaPill').textContent = `${resStr} · ${fpsStr}${(jpg.length / 1024).toFixed(1)} KB`;
+      $('camStats').textContent = `${curScreenMode === 5 ? 'Bot→Phone: ' : ''}${fpsStr}${(jpg.length / 1024).toFixed(1)} KB`;
     }
   }
 }

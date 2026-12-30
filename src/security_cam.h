@@ -11,7 +11,7 @@
 // ============================================================================
 // Security Camera Mode Controller for M5Stack StackChan (CoreS3 GC0308 Sensor)
 //
-// - Captures RGB565 frames into PSRAM (160x120 Fast or 320x240 Sharp)
+// - Captures RGB565 frames into PSRAM (160x120 Fast, 320x240 Sharp, or 640x480 Full VGA)
 // - Encodes JPEG in software via frame2jpg() and streams non-blocking chunks
 //   over BLE NUS ([0x56, 0x4A, frameId, totalLen(u16), off(u16), chunkLen(u16), data])
 // - Cleanly manages shared GPIO 12/11 internal I2C bus handoff between M5.In_I2C
@@ -56,8 +56,8 @@ public:
     }
 
     void configure(bool camOn, bool ledsOn, bool screenOn, uint8_t resMode, uint8_t quality, uint8_t orientFlags) {
-        uint8_t newRes = (resMode != 0) ? 1 : 0;
-        uint8_t newQ = (quality >= 10 && quality <= 80) ? quality : _quality;
+        uint8_t newRes = (resMode <= 2) ? resMode : 2;
+        uint8_t newQ = (quality >= 10 && quality <= 95) ? quality : _quality;
         uint8_t newOri = orientFlags & 0x03;
         uint8_t newExp = (orientFlags >> 2) & 0x03; // 0=Indoor Bright, 1=Night Boost, 2=Normal
 
@@ -191,11 +191,11 @@ public:
 
         const bool bleConn = ble.isConnected();
 
-        // 1. Pump in-flight BLE JPEG chunks (1 DLE PDU per ~4 ms -> ~55 KB/s without blocking servos!)
+        // 1. Pump in-flight BLE JPEG chunks (1 DLE PDU per ~3 ms -> ~74 KB/s without blocking servos!)
         if (_txJpgBuf) {
             if (!bleConn) {
                 discardTxBuf();
-            } else if (now - _lastChunkMs >= 4) {
+            } else if (now - _lastChunkMs >= 3) {
                 _lastChunkMs = now;
                 size_t rem = _txJpgLen - _txOffset;
                 size_t chunkLen = (rem > kMaxChunkBytes) ? kMaxChunkBytes : rem;
@@ -251,19 +251,25 @@ public:
         }
 
         // Software-encode JPEG & queue for chunked BLE streaming when connected
+        // (Auto-fallback quality if a super-detailed 640x480 Q95 frame exceeds the 65 KB 16-bit packet limit)
         if (bleConn) {
             uint8_t* jpgBuf = nullptr;
             size_t jpgLen = 0;
-            if (frame2jpg(fb, _quality, &jpgBuf, &jpgLen)) {
-                if (jpgBuf && jpgLen > 0 && jpgLen <= 65000) {
-                    _txJpgBuf = jpgBuf;
-                    _txJpgLen = jpgLen;
-                    _txOffset = 0;
-                    _txFrameId++;
-                    _lastChunkMs = 0; // Send first chunk immediately next tick
-                } else if (jpgBuf) {
-                    free(jpgBuf);
-                }
+            uint8_t qTry = _quality;
+            bool ok = frame2jpg(fb, qTry, &jpgBuf, &jpgLen);
+            if (ok && jpgBuf && jpgLen > 65000) {
+                free(jpgBuf);
+                jpgBuf = nullptr;
+                jpgLen = 0;
+                qTry = (qTry > 78) ? 78 : ((qTry > 60) ? 60 : 45);
+                ok = frame2jpg(fb, qTry, &jpgBuf, &jpgLen);
+            }
+            if (ok && jpgBuf && jpgLen > 0 && jpgLen <= 65000) {
+                _txJpgBuf = jpgBuf;
+                _txJpgLen = jpgLen;
+                _txOffset = 0;
+                _txFrameId++;
+                _lastChunkMs = 0; // Send first chunk immediately next tick
             } else if (jpgBuf) {
                 free(jpgBuf);
             }
@@ -302,7 +308,9 @@ private:
         c.ledc_timer     = LEDC_TIMER_0;
         c.ledc_channel   = LEDC_CHANNEL_0;
         c.pixel_format   = PIXFORMAT_RGB565;
-        c.frame_size     = (resMode == 1) ? FRAMESIZE_QVGA : FRAMESIZE_QQVGA;
+        c.frame_size     = (resMode == 2) ? FRAMESIZE_VGA
+                         : (resMode == 1) ? FRAMESIZE_QVGA
+                                          : FRAMESIZE_QQVGA;
         c.jpeg_quality   = 12;
         c.fb_count       = 2;
         c.fb_location    = CAMERA_FB_IN_PSRAM;
@@ -328,6 +336,7 @@ private:
         if (_resMode == 1)      flags |= (1 << 3);
         if (_orientFlags & 1)   flags |= (1 << 4);
         if (_orientFlags & 2)   flags |= (1 << 5);
+        if (_resMode == 2)      flags |= (1 << 6);
         uint16_t err16 = static_cast<uint16_t>(_lastInitErr & 0xFFFF);
         uint8_t pkt[kHeaderBytes] = {
             kMagic0, kMagic1, _txFrameId,
@@ -430,7 +439,20 @@ private:
         if (!_disp || !fb || !fb->buf) return;
         const uint16_t* src = reinterpret_cast<const uint16_t*>(fb->buf);
 
-        if (fb->width == 320 && fb->height == 240) {
+        if (fb->width == 640 && fb->height == 480) {
+            // Fast 2x2 downscale from full 640x480 VGA -> 320x240 display
+            uint16_t line[320];
+            _disp->startWrite();
+            _disp->setAddrWindow(0, 0, 320, 240);
+            for (int y = 0; y < 240; ++y) {
+                const uint16_t* row = src + (y * 2) * 640;
+                for (int x = 0; x < 320; ++x) {
+                    line[x] = row[x * 2];
+                }
+                _disp->writePixels(reinterpret_cast<const lgfx::swap565_t*>(line), 320);
+            }
+            _disp->endWrite();
+        } else if (fb->width == 320 && fb->height == 240) {
             _disp->pushImage(0, 0, 320, 240, reinterpret_cast<const lgfx::swap565_t*>(src));
         } else if (fb->width == 160 && fb->height == 120) {
             // Fast 2x upscale to full 320x240 display using a tiny stack line buffer
@@ -456,8 +478,8 @@ private:
     bool      _camEnabled = true;
     bool      _ledsEnabled = false;  // Stealth: LEDs OFF by default in Security Cam mode
     bool      _screenEnabled = true; // Local viewfinder ON by default; user can toggle Stealth Dark
-    uint8_t   _resMode = 0;          // 0=160x120 Fast, 1=320x240 Sharp
-    uint8_t   _quality = 30;         // fmt2jpg 1..100 (higher = sharper)
+    uint8_t   _resMode = 0;          // 0=160x120 Fast, 1=320x240 Sharp, 2=640x480 Full VGA
+    uint8_t   _quality = 35;         // fmt2jpg 10..95 (higher = sharper)
     uint8_t   _orientFlags = 0;      // bit0=hmirror, bit1=vflip
     uint8_t   _expMode = 0;          // 0=Indoor Bright (default), 1=Night Boost, 2=Normal
     uint8_t   _ledR = 16, _ledG = 68, _ledB = 28;
