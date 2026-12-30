@@ -8439,6 +8439,157 @@ function learnRoomPlanesAndObjects(regPovs, allLandmarks, perPovObs) {
     walls.push({ id: k, nx, nz, d: dRef, tx: -nz, tz: nx, inliers: inl.length });
   }
 
+  // Pre-fetch pixel arrays + build smooth border-feathered validFeather256 (ZERO jagged staircase seams on walls!)
+  const sampleFeather256 = (fArr, u, v) => {
+    const sW = 256, sH = 128;
+    const fx = u * sW - 0.5, fy = v * sH - 0.5;
+    const x0 = ((Math.floor(fx) % sW) + sW) % sW, x1 = (x0 + 1) % sW;
+    const y0 = Math.max(0, Math.min(sH - 2, Math.floor(fy))), y1 = y0 + 1;
+    const tx = fx - Math.floor(fx), ty = Math.max(0, Math.min(1, fy - y0));
+    const i00 = y0 * sW + x0, i10 = y0 * sW + x1, i01 = y1 * sW + x0, i11 = y1 * sW + x1;
+    return (fArr[i00] * (1 - tx) + fArr[i10] * tx) * (1 - ty) + (fArr[i01] * (1 - tx) + fArr[i11] * tx) * ty;
+  };
+
+  const povPixels = regPovs.map(pv => {
+    const ew = pv.eqCanvas.width, eh = pv.eqCanvas.height;
+    const eqRgba = pv.eqCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, ew, eh).data;
+    let bgRgba = eqRgba, bw = ew, bh = eh;
+    if (pv.bgCanvas) {
+      bw = pv.bgCanvas.width; bh = pv.bgCanvas.height;
+      bgRgba = pv.bgCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, bw, bh).data;
+    }
+    // Erode valid256 by 2px then box-blur 5px -> silky smooth [0..1] border distance feather!
+    const sW = 256, sH = 128, np256 = sW * sH;
+    const vF = new Float32Array(np256);
+    if (pv.valid256) {
+      for (let y = 2; y < sH - 2; y++) {
+        const r = y * sW;
+        for (let x = 0; x < sW; x++) {
+          const xL = (x + sW - 2) % sW, xR = (x + 2) % sW;
+          if (pv.valid256[r + x] && pv.valid256[r + xL] && pv.valid256[r + xR] && pv.valid256[(y - 2) * sW + x] && pv.valid256[(y + 2) * sW + x]) {
+            vF[r + x] = 1.0;
+          }
+        }
+      }
+      const sm = boxBlur1Ch(vF, sW, sH, 5);
+      for (let i = 0; i < np256; i++) vF[i] = vF[i] > 0.5 ? Math.max(0, Math.min(1, sm[i] * 1.45 - 0.35)) : 0;
+    } else {
+      vF.fill(1.0);
+    }
+    return {
+      pv, eqRgba, ew, eh, bgRgba, bw, bh, feather256: vF,
+      cy: Math.cos(pv.pose.yawRad), sy: Math.sin(pv.pose.yawRad),
+      invD: pv.calInvD512 || pv.rawInvD512,
+    };
+  });
+
+  // 1e. SIFT-ANCHORED PHOTOMETRIC MANHATTAN WALL REFINEMENT!
+  //     Refines global Manhattan angle phi (+/- 12 deg) & each wall offset d_k strictly around its SIFT anchor
+  //     by minimizing multi-view textured RGB disagreement across POVs -> snaps walls to true architectural alignment!
+  const evalWallPhotoCost = (nx, nz, d, tLo, tHi) => {
+    const gU = 28, gY = 10, nS = gU * gY;
+    const txD = -nz, tzD = nx;
+    const yLo = Math.max(0.25, yFloor + 0.75), yHi = Math.max(yLo + 0.4, yCeil - 0.15);
+    const rArr = new Array(nP), gArr = new Array(nP), bArr = new Array(nP), okArr = new Array(nP), grArr = new Array(nP);
+    for (let i = 0; i < nP; i++) {
+      rArr[i] = new Float32Array(nS); gArr[i] = new Float32Array(nS); bArr[i] = new Float32Array(nS);
+      okArr[i] = new Uint8Array(nS); grArr[i] = new Float32Array(nS);
+      const pp = povPixels[i], pv = pp.pv;
+      let idx = 0;
+      for (let iy = 0; iy < gY; iy++) {
+        const wy = yLo + (iy / (gY - 1)) * (yHi - yLo);
+        for (let iu = 0; iu < gU; iu++, idx++) {
+          const wt = tLo + (iu / (gU - 1)) * (tHi - tLo);
+          const wx = nx * d + txD * wt, wz = nz * d + tzD * wt;
+          const vx = wx - pv.pose.x, vy = wy - pv.pose.y, vz = wz - pv.pose.z;
+          const rn = Math.hypot(vx, vy, vz);
+          if (rn < 0.30 || (vx * nx + vz * nz) / rn < 0.26) continue;
+          const lx = (pp.cy * vx - pp.sy * vz) / rn, ly = vy / rn, lz = (pp.sy * vx + pp.cy * vz) / rn;
+          const lon = Math.atan2(lx, lz), lat = Math.asin(Math.max(-1, Math.min(1, ly)));
+          let uN = lon / (Math.PI * 2) + 0.5; uN -= Math.floor(uN);
+          const vN = Math.max(0.002, Math.min(0.998, 0.5 - lat / Math.PI));
+          if (sampleFeather256(pp.feather256, uN, vN) < 0.65) continue;
+          if (pv.sem256) {
+            const sem = pv.sem256[Math.min(127, Math.floor(vN * 128)) * 256 + Math.min(255, Math.floor(uN * 256))];
+            if (sem === SEM_DYNAMIC) continue;
+          }
+          const rgb = sampleEqRgbaBilinear(pp.eqRgba, pp.ew, pp.eh, lon, lat);
+          rArr[i][idx] = rgb[0]; gArr[i][idx] = rgb[1]; bArr[i][idx] = rgb[2]; okArr[i][idx] = 1;
+        }
+      }
+      for (let iy = 1; iy < gY - 1; iy++) {
+        for (let iu = 1; iu < gU - 1; iu++) {
+          const id = iy * gU + iu;
+          if (!okArr[i][id] || !okArr[i][id - 1] || !okArr[i][id + 1] || !okArr[i][id - gU] || !okArr[i][id + gU]) continue;
+          const lL = 0.3 * rArr[i][id - 1] + 0.6 * gArr[i][id - 1] + 0.1 * bArr[i][id - 1];
+          const lR = 0.3 * rArr[i][id + 1] + 0.6 * gArr[i][id + 1] + 0.1 * bArr[i][id + 1];
+          const lU = 0.3 * rArr[i][id - gU] + 0.6 * gArr[i][id - gU] + 0.1 * bArr[i][id - gU];
+          const lD = 0.3 * rArr[i][id + gU] + 0.6 * gArr[i][id + gU] + 0.1 * bArr[i][id + gU];
+          grArr[i][id] = Math.abs(lR - lL) + Math.abs(lD - lU);
+        }
+      }
+    }
+    let totErr = 0, totW = 0;
+    for (let i = 0; i < nP; i++) {
+      for (let j = i + 1; j < nP; j++) {
+        let mRi = 0, mGi = 0, mBi = 0, mRj = 0, mGj = 0, mBj = 0, cnt = 0;
+        for (let id = 0; id < nS; id++) {
+          if (okArr[i][id] && okArr[j][id] && grArr[i][id] > 4.5) {
+            mRi += rArr[i][id]; mGi += gArr[i][id]; mBi += bArr[i][id];
+            mRj += rArr[j][id]; mGj += gArr[j][id]; mBj += bArr[j][id]; cnt++;
+          }
+        }
+        if (cnt < 10) continue;
+        mRi /= cnt; mGi /= cnt; mBi /= cnt; mRj /= cnt; mGj /= cnt; mBj /= cnt;
+        for (let id = 0; id < nS; id++) {
+          if (!okArr[i][id] || !okArr[j][id] || grArr[i][id] <= 4.5) continue;
+          const diff = (Math.abs((rArr[i][id] - mRi) - (rArr[j][id] - mRj)) +
+                        Math.abs((gArr[i][id] - mGi) - (gArr[j][id] - mGj)) +
+                        Math.abs((bArr[i][id] - mBi) - (bArr[j][id] - mBj))) / 3;
+          const wt = Math.max(0.5, Math.min(4.0, grArr[i][id] / 10));
+          totErr += Math.min(diff, 40) * wt; totW += wt;
+        }
+      }
+    }
+    return totW >= 18 ? (totErr / totW) : 999;
+  };
+
+  // Sweep Manhattan angle phi (+/- 12 deg in 3-deg steps) + SIFT-anchored wall offsets!
+  const dSiftInit = walls.map(w => w.d);
+  let refPhi = bestPhi, bestRefTot = 1e9, refDs = dSiftInit.slice();
+  for (let dDeg = -12; dDeg <= 12; dDeg += 3) {
+    const phiTry = bestPhi + dDeg * Math.PI / 180;
+    const dsTry = new Array(4);
+    let totC = 0, validWalls = 0;
+    for (let k = 0; k < 4; k++) {
+      const ang = phiTry + k * (Math.PI * 0.5);
+      const nx = Math.cos(ang), nz = Math.sin(ang);
+      let dCamMax = -1e9;
+      for (const pv of regPovs) { const dp = pv.pose.x * nx + pv.pose.z * nz; if (dp > dCamMax) dCamMax = dp; }
+      const tCtr = -nz * camCx + nx * camCz;
+      const dLo = Math.max(dCamMax + 0.25, dSiftInit[k] - 0.45);
+      const dHi = Math.max(dLo + 0.25, dSiftInit[k] + 0.85);
+      let bestCk = 999, bestDk = Math.max(dLo, dSiftInit[k]);
+      for (let dTry = dLo; dTry <= dHi; dTry += 0.12) {
+        const cVal = evalWallPhotoCost(nx, nz, dTry, tCtr - 1.5, tCtr + 1.5);
+        const cReg = cVal + 2.0 * Math.abs(dTry - dSiftInit[k]);
+        if (cReg < bestCk) { bestCk = cReg; bestDk = dTry; }
+      }
+      dsTry[k] = bestDk;
+      if (bestCk < 500) { totC += bestCk; validWalls++; }
+    }
+    if (validWalls >= 2 && totC / validWalls < bestRefTot) {
+      bestRefTot = totC / validWalls; refPhi = phiTry; refDs = dsTry;
+    }
+  }
+  bestPhi = refPhi;
+  for (let k = 0; k < 4; k++) {
+    const ang = bestPhi + k * (Math.PI * 0.5);
+    walls[k].nx = Math.cos(ang); walls[k].nz = Math.sin(ang);
+    walls[k].tx = -walls[k].nz; walls[k].tz = walls[k].nx;
+    walls[k].d = refDs[k];
+  }
+
   // Exact watertight corner intersections [t0, t1]!
   const uMax = walls[0].d, uMin = -walls[2].d;
   const vMax = walls[1].d, vMin = -walls[3].d;
@@ -8488,7 +8639,6 @@ function learnRoomPlanesAndObjects(regPovs, allLandmarks, perPovObs) {
         if (pv.valid256 && !pv.valid256[idx]) continue;
         const sem = pv.sem256 ? pv.sem256[idx] : SEM_UNKNOWN;
         if (sem === SEM_DYNAMIC) continue;
-        // Anchor on confirmed WALL/CEILING pixels (or upper background pixels if no semantic mask)
         const isWallAnchor = pv.sem256 ? (sem === SEM_WALL || sem === SEM_CEILING) : (lat > 0.22);
         if (!isWallAnchor) continue;
         const lon = ((x + 0.5) / sW - 0.5) * Math.PI * 2;
@@ -8501,26 +8651,11 @@ function learnRoomPlanesAndObjects(regPovs, allLandmarks, perPovObs) {
       }
     }
     calibratePovDepthToLandmarks(pv, obs);
+    povPixels[i].invD = pv.calInvD512 || pv.rawInvD512;
   }
 
-  // Pre-fetch pixel arrays for fast wall baking & object surfel extraction
-  const povPixels = regPovs.map(pv => {
-    const ew = pv.eqCanvas.width, eh = pv.eqCanvas.height;
-    const eqRgba = pv.eqCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, ew, eh).data;
-    let bgRgba = eqRgba, bw = ew, bh = eh;
-    if (pv.bgCanvas) {
-      bw = pv.bgCanvas.width; bh = pv.bgCanvas.height;
-      bgRgba = pv.bgCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, bw, bh).data;
-    }
-    return {
-      pv, eqRgba, ew, eh, bgRgba, bw, bh,
-      cy: Math.cos(pv.pose.yawRad), sy: Math.sin(pv.pose.yawRad),
-      invD: pv.calInvD512 || pv.rawInvD512,
-    };
-  });
-
   // 3. BAKE CLEAN UNOBSTRUCTED MULTI-POV ARCHITECTURAL WALL & CEILING TEXTURES!
-  //    Excludes SEM_DYNAMIC (people!) & foreground occluders so walls are spotless!
+  //    Uses smooth validFeather256 + high-exponent best-view selection (sc^10) -> ZERO staircase seams & ZERO double-vision!
   const hSpan = Math.max(1.2, yCeil - yFloor);
   for (const w of walls) {
     const tw = 384, th = 224;
@@ -8547,7 +8682,6 @@ function learnRoomPlanesAndObjects(regPovs, allLandmarks, perPovObs) {
           if (rn < 0.20) continue;
           const cosG = (vx * w.nx + vz * w.nz) / rn;
           if (cosG < 0.14) continue;
-          // Rotate world ray into POV i local frame (R_y(-yaw))
           const lx = (pp.cy * vx - pp.sy * vz) / rn;
           const ly = vy / rn;
           const lz = (pp.sy * vx + pp.cy * vz) / rn;
@@ -8555,42 +8689,39 @@ function learnRoomPlanesAndObjects(regPovs, allLandmarks, perPovObs) {
           const lat = Math.asin(Math.max(-1, Math.min(1, ly)));
           let uN = lon / (Math.PI * 2) + 0.5; uN -= Math.floor(uN);
           const vN = Math.max(0.002, Math.min(0.998, 0.5 - lat / Math.PI));
+          const fVal = sampleFeather256(pp.feather256, uN, vN);
+          if (fVal < 0.02) continue;
+
           const sx = Math.min(255, Math.floor(uN * 256));
           const sy = Math.min(127, Math.floor(vN * 128));
-          if (pv.valid256 && !pv.valid256[sy * 256 + sx]) continue;
-
-          const baseSc = (cosG * cosG) / (0.5 + rn);
+          const baseSc = fVal * (cosG * cosG) / (0.5 + rn);
           const sem = pv.sem256 ? pv.sem256[sy * 256 + sx] : SEM_UNKNOWN;
 
-          // Always accumulate soft background-inpainted fallback (never contains people!)
           if (sem !== SEM_DYNAMIC) {
             const bgRgb = sampleEqRgbaBilinear(pp.bgRgba, pp.bw, pp.bh, lon, lat);
-            const fw = baseSc * baseSc;
-            fbR += bgRgb[0] * fw; fbG += bgRgb[1] * fw; fbB += bgRgb[2] * fw; fbW += fw;
+            const fw = Math.pow(baseSc, 6);
+            if (fw > 1e-16) { fbR += bgRgb[0] * fw; fbG += bgRgb[1] * fw; fbB += bgRgb[2] * fw; fbW += fw; }
           }
 
-          // Skip people & interior furniture when baking clean wall texture!
           if (sem === SEM_DYNAMIC || sem >= SEM_TV) continue;
 
-          // Check calibrated depth visibility: downweight if an occluder sits in front of the wall!
           let visW = 1.0;
           if (pp.invD) {
             const dMeas = 1.0 / Math.max(0.14, sampleGrid512(pp.invD, uN, vN));
             const occGap = rn - dMeas;
             if (occGap > 0.42) visW = Math.exp(-(occGap - 0.42) * 3.2);
           }
-          const sc = baseSc * visW;
-          const sw = sc * sc * sc;
-          if (sw > 1e-8) {
+          const sw = Math.pow(baseSc * visW, 10);
+          if (sw > 1e-22) {
             const rgb = sampleEqRgbaBilinear(pp.eqRgba, pp.ew, pp.eh, lon, lat);
             numR += rgb[0] * sw; numG += rgb[1] * sw; numB += rgb[2] * sw; denW += sw;
           }
         }
 
         const p4 = (py * tw + px) * 4;
-        if (denW > 1e-7) {
+        if (denW > 1e-22) {
           out[p4] = Math.round(numR / denW); out[p4 + 1] = Math.round(numG / denW); out[p4 + 2] = Math.round(numB / denW);
-        } else if (fbW > 1e-7) {
+        } else if (fbW > 1e-16) {
           out[p4] = Math.round(fbR / fbW); out[p4 + 1] = Math.round(fbG / fbW); out[p4 + 2] = Math.round(fbB / fbW);
         } else {
           out[p4] = 36; out[p4 + 1] = 42; out[p4 + 2] = 56;
@@ -9162,18 +9293,47 @@ async function registerAndFuseAllPovs() {
   const meterScale = 2.45 / Math.max(medDC, 0.12);
   updateTreePoses(meterScale);
 
+  // Step 4b: Global 4-DoF Pose-Graph Yaw Relaxation across ALL consistent pairwise edges (eliminates multi-hop loop drift!)
+  const wrapPi = (a) => ((a + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+  if (treeOrder.length >= 3) {
+    const yawEdges = [];
+    for (const [key, pr] of rawPairs.entries()) {
+      const [iS, jS] = key.split('-');
+      const i = parseInt(iS, 10), j = parseInt(jS, 10);
+      if (!spherePovs[i].registered || !spherePovs[j].registered) continue;
+      const err = Math.abs(wrapPi((spherePovs[j].pose.yawRad - spherePovs[i].pose.yawRad) - pr.th));
+      if (err < 8 * Math.PI / 180) yawEdges.push({ i, j, th: pr.th, w: pr.ransacScore || pr.count });
+    }
+    for (let it = 0; it < 12; it++) {
+      for (let k = 1; k < treeOrder.length; k++) {
+        const u = treeOrder[k];
+        let sSin = 0, sCos = 0;
+        for (const e of yawEdges) {
+          if (e.i === u) {
+            const pred = spherePovs[e.j].pose.yawRad - e.th;
+            sSin += e.w * Math.sin(pred); sCos += e.w * Math.cos(pred);
+          } else if (e.j === u) {
+            const pred = spherePovs[e.i].pose.yawRad + e.th;
+            sSin += e.w * Math.sin(pred); sCos += e.w * Math.cos(pred);
+          }
+        }
+        if (sSin !== 0 || sCos !== 0) spherePovs[u].pose.yawRad = Math.atan2(sSin, sCos);
+      }
+    }
+  }
+
   // Re-center world origin onto POV 0 & wrap all yawRad cleanly into [-PI, PI]
   if (spherePovs[0].registered && rootIdx !== 0) {
     const p0 = { ...spherePovs[0].pose };
     for (const pv of spherePovs) {
       if (!pv.registered) continue;
       const d = rotYVec(-p0.yawRad, pv.pose.x - p0.x, pv.pose.y - p0.y, pv.pose.z - p0.z);
-      pv.pose = { x: d[0], y: d[1], z: d[2], yawRad: pv.pose.yawRad - p0.yawRad };
+      pv.pose = { x: d[0], y: d[1], z: d[2], yawRad: wrapPi(pv.pose.yawRad - p0.yawRad) };
     }
   }
   for (const pv of spherePovs) {
     if (!pv.registered) continue;
-    pv.pose.yawRad = ((pv.pose.yawRad + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+    pv.pose.yawRad = wrapPi(pv.pose.yawRad);
   }
 
   // Collect ALL triangulated 3D landmarks & per-POV depth observations (tagged with semantic class!)
