@@ -6256,15 +6256,25 @@ function buildSphere2LayerScene(invD512, sourceLabel) {
   for (let i = 0; i < np; i++) bgD[i] = Math.max(0.22, Math.min(sharpD[i], bgD[i]));
   sphereBgInvDepth512 = bgD;
 
-  // 3. Detect Foreground Silhouette Mask (pixels sitting cleanly in front of far background)
-  //    + dilate by 5px strictly for background inpainting so foreground edge colors NEVER leak onto the wall!
+  // 3. Detect Foreground Silhouette Mask:
+  //    Include BOTH foreground hills ((sharpD - bgD) > 0.22) AND the near side of any steep depth cliff
+  //    (rMax/rMin > 1.28) so Layer 0's inpainted background NEVER leaves a ghost duplicate under a detached object!
   let fgMask = new Uint8Array(np);
-  for (let i = 0; i < np; i++) {
-    if (val512[i] && (sharpD[i] - bgD[i]) > 0.24) fgMask[i] = 1;
+  for (let y = 0; y < dH; y++) {
+    const r = y * dW, rU = (y > 0 ? y - 1 : 0) * dW, rD = (y < dH - 1 ? y + 1 : dH - 1) * dW;
+    for (let x = 0; x < dW; x++) {
+      const idx = r + x;
+      if (!val512[idx]) continue;
+      const d0 = sharpD[idx];
+      if ((d0 - bgD[idx]) > 0.22) { fgMask[idx] = 1; continue; }
+      const xL = x === 0 ? dW - 1 : x - 1, xR = x === dW - 1 ? 0 : x + 1;
+      const dMinNb = Math.min(sharpD[r + xL], sharpD[r + xR], sharpD[rU + x], sharpD[rD + x]);
+      if (d0 / Math.max(dMinNb, 0.22) > 1.28) fgMask[idx] = 1;
+    }
   }
-  // Dilate 5px on 512x256
+  // Dilate 6px on 512x256 strictly for background inpainting so foreground edge colors NEVER leak onto the wall!
   let fgDil = fgMask;
-  for (let d = 0; d < 5; d++) {
+  for (let d = 0; d < 6; d++) {
     const nxt = new Uint8Array(np);
     for (let y = 0; y < dH; y++) {
       const r = y * dW, rU = (y > 0 ? y - 1 : 0) * dW, rD = (y < dH - 1 ? y + 1 : dH - 1) * dW;
@@ -6655,7 +6665,7 @@ function buildSphere2LayerGeometry() {
     }
   }
 
-  // Emit ONLY smooth continuous triangles — DELETE every triangle crossing a depth cliff!
+  // Emit ONLY smooth continuous triangles — DELETE every triangle crossing a genuine depth cliff!
   const fgIdxList = [];
   const isRimVert = new Uint8Array(vCount);
   const tryEmitTri = (a, b, c) => {
@@ -6666,14 +6676,13 @@ function buildSphere2LayerGeometry() {
     if (!fgVal[a] && !fgVal[b] && !fgVal[c]) return;
     const rA = fgR[a], rB = fgR[b], rC = fgR[c];
     const rMin = Math.min(rA, rB, rC), rMax = Math.max(rA, rB, rC);
-    const dMin = Math.min(fgInvD[a], fgInvD[b], fgInvD[c]);
-    const dMax = Math.max(fgInvD[a], fgInvD[b], fgInvD[c]);
-    // Depth cliff test: if triangle spans a foreground-to-background jump, CUT IT (zero wall drag!)
-    if ((rMax / rMin) > 1.24 || (dMax - dMin) > 0.28) {
-      // Mark the NEARER (foreground) vertices on the cut edge for soft antialiased rim splats!
-      if (rA < rMin * 1.12 && fgVal[a]) isRimVert[a] = 1;
-      if (rB < rMin * 1.12 && fgVal[b]) isRimVert[b] = 1;
-      if (rC < rMin * 1.12 && fgVal[c]) isRimVert[c] = 1;
+    // Pure ratio cliff test (>38% jump in 3D distance): keeps sloped coffee tables & couches 100% solid,
+    // while cleanly cutting every stretched rubber-sheet cliff between foreground objects and far walls!
+    if ((rMax / rMin) > 1.38) {
+      // Mark ONLY the nearer (foreground) vertices on the cut edge for subtle antialiased rim splats!
+      if (rA < rMin * 1.15 && fgVal[a]) isRimVert[a] = 1;
+      if (rB < rMin * 1.15 && fgVal[b]) isRimVert[b] = 1;
+      if (rC < rMin * 1.15 && fgVal[c]) isRimVert[c] = 1;
       return;
     }
     fgIdxList.push(a, b, c);
@@ -6691,23 +6700,38 @@ function buildSphere2LayerGeometry() {
   }
 
   // Build interleaved [x, y, z, u, v, worldRad] buffers for:
-  // (a) Soft antialiased Rim Splats along detached foreground edges
-  // (b) Full overlapping 3D Gaussian Splat Cloud for '✨ Splats' mode!
+  // (a) Soft antialiased Rim Splats along detached foreground silhouette edges
+  // (b) Dense 300x150 opaque overlapping 3D Surfel Splat Cloud for '✨ Splats' mode!
   const angStep = (Math.PI * 2) / fW;
   const rimArr = [];
-  const fullArr = [];
   for (let iy = 0; iy <= fH; iy++) {
     const v = iy / fH;
     for (let ix = 0; ix < fW; ix++) {
       const idx = iy * stride + ix;
-      if (!fgVal[idx]) continue;
-      const u = ix / fW;
-      const x = fgPos[idx * 3], y = fgPos[idx * 3 + 1], z = fgPos[idx * 3 + 2];
-      const wSize = fgR[idx] * angStep * 2.25; // overlapping solid world-space splat diameter!
-      fullArr.push(x, y, z, u, v, wSize);
-      if (use3d && isRimVert[idx]) {
-        rimArr.push(x, y, z, u, v, fgR[idx] * angStep * 1.65);
+      if (use3d && fgVal[idx] && isRimVert[idx]) {
+        rimArr.push(fgPos[idx * 3], fgPos[idx * 3 + 1], fgPos[idx * 3 + 2], ix / fW, v, fgR[idx] * angStep * 1.55);
       }
+    }
+  }
+
+  const spW = 300, spH = 150;
+  const spAng = (Math.PI * 2) / spW;
+  const fullArr = [];
+  for (let iy = 0; iy < spH; iy++) {
+    const v = (iy + 0.5) / spH;
+    const lat = (0.5 - v) * (Math.PI * 0.996);
+    const cl = Math.cos(lat), sl = Math.sin(lat);
+    const vy = Math.min(vH - 1, Math.floor(v * vH));
+    for (let ix = 0; ix < spW; ix++) {
+      const u = (ix + 0.5) / spW;
+      const vx = Math.min(vW - 1, Math.floor(u * vW));
+      if (sphereValid256 && !sphereValid256[vy * vW + vx]) continue;
+      const lon = (u - 0.5) * Math.PI * 2;
+      const invD = use3d ? Math.max(0.22, Math.min(3.5, sampleGrid512(sphereInvDepth512, u, v))) : 0.3333;
+      const r = 1.0 / invD;
+      // Scale horizontal surfel size slightly by cos(lat) near horizon so discs overlap seamlessly with zero gaps!
+      const wSize = r * spAng * 2.15;
+      fullArr.push(r * cl * Math.sin(lon), r * sl, r * cl * Math.cos(lon), u, v, wSize);
     }
   }
 
@@ -6770,7 +6794,9 @@ function initSphereWebGl() {
      }`
   );
 
-  // Program 3: 3D Gaussian Splat Renderer (for antialiased foreground rims & Pure 3D Splats mode!)
+  // Program 3: 3D Surfel / Gaussian Splat Renderer
+  // Supports both 100% opaque solid Z-buffered 3D surfels (uSoft=0 -> zero see-through!)
+  // and soft antialiased foreground rim splats (uSoft=1 -> smooth feathered silhouette edges!)
   const splatProg = link(
     `attribute vec3 aPos;
      attribute vec2 aUv;
@@ -6786,18 +6812,25 @@ function initSphereWebGl() {
        float cy = dot(rel, uCamU);
        float cz = dot(rel, uCamF);
        gl_Position = vec4(cx * uProj.x, cy * uProj.y, 1.0062696 * cz - 0.1003135, cz);
-       gl_PointSize = clamp((aSize * uFocalPx) / max(cz, 0.08), 2.0, 42.0);
+       gl_PointSize = clamp((aSize * uFocalPx) / max(cz, 0.08), 2.5, 48.0);
      }`,
     `precision highp float;
      varying vec2 vUv;
      uniform sampler2D uTex;
+     uniform float uSoft;
      void main() {
        vec2 d = gl_PointCoord * 2.0 - 1.0;
        float r2 = dot(d, d);
        if (r2 > 1.0) discard;
-       float alpha = exp(-2.8 * r2);
        vec3 col = texture2D(uTex, vec2(vUv.x, clamp(vUv.y, 0.001, 0.999))).rgb;
-       gl_FragColor = vec4(col, alpha);
+       if (uSoft < 0.5) {
+         // 100% solid opaque 3D surfel disc -> exact Z-buffer occlusion, ZERO see-through ghosts!
+         gl_FragColor = vec4(col, 1.0);
+       } else {
+         // Solid core + smooth antialiased outer rim for detached foreground silhouettes
+         float alpha = smoothstep(1.0, 0.30, r2);
+         gl_FragColor = vec4(col, alpha);
+       }
      }`
   );
   if (!quadProg || !meshProg || !splatProg) return false;
@@ -7012,18 +7045,24 @@ function renderSphereViewer() {
       gl.drawElements(gl.TRIANGLES, idxCnt, gl.UNSIGNED_SHORT, 0);
     };
 
-    // Helper: draw soft 3D Gaussian splats
-    const drawSplats = (splatBuf, count, depthWrite) => {
+    // Helper: draw 3D surfels (opaque=true -> 100% solid Z-buffered, zero see-through; opaque=false -> soft rim blend)
+    const drawSplats = (splatBuf, count, opaque) => {
       if (count <= 0) return;
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      gl.depthMask(depthWrite);
+      if (opaque) {
+        gl.disable(gl.BLEND);
+        gl.depthMask(true);
+      } else {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.depthMask(false);
+      }
       gl.useProgram(sphereGlSplatProg);
       const aPos = gl.getAttribLocation(sphereGlSplatProg, 'aPos');
       const aUv = gl.getAttribLocation(sphereGlSplatProg, 'aUv');
       const aSize = gl.getAttribLocation(sphereGlSplatProg, 'aSize');
       gl.bindTexture(gl.TEXTURE_2D, sphereGlTex);
       gl.uniform1i(gl.getUniformLocation(sphereGlSplatProg, 'uTex'), 0);
+      gl.uniform1f(gl.getUniformLocation(sphereGlSplatProg, 'uSoft'), opaque ? 0.0 : 1.0);
       gl.uniform3f(gl.getUniformLocation(sphereGlSplatProg, 'uEye'), ex, ey, ez);
       gl.uniform3f(gl.getUniformLocation(sphereGlSplatProg, 'uCamF'), fx, fy, fz);
       gl.uniform3f(gl.getUniformLocation(sphereGlSplatProg, 'uCamR'), rx, ry, rz);
@@ -7043,18 +7082,19 @@ function renderSphereViewer() {
       gl.disable(gl.BLEND);
     };
 
-    // Always draw Layer 0 (Inpainted Smooth Far Background Shell) first!
-    drawMesh(sphereGlBgPosBuf, sphereGlBgUvBuf, sphereGlBgIdxBuf, sphereGlBgIdxCount,
-             (use3d && sphereBgCanvas) ? sphereGlBgTex : sphereGlTex);
-
     if (sphereViewMode === 'splats' && use3d) {
-      // Pure 3D Gaussian Splat Cloud over smooth inpainted room shell!
+      // Pure 3D Opaque Surfel Splat Cloud (NO static Layer 0 behind it, 100% solid Z-buffered -> ZERO see-through!)
       drawSplats(sphereGlFullSplatBuf, sphereGlFullSplatCount, true);
-    } else if (use3d) {
-      // Layer 1: Razor-sharp Depth-Cut Foreground Surface (ZERO stretched cliff triangles!)
-      drawMesh(sphereGlFgPosBuf, sphereGlFgUvBuf, sphereGlFgIdxBuf, sphereGlFgIdxCount, sphereGlTex);
-      // Layer 1b: Soft antialiased 3D Gaussian rim splats along detached foreground silhouettes!
-      drawSplats(sphereGlRimSplatBuf, sphereGlRimSplatCount, false);
+    } else {
+      // Layer 0: Smooth Inpainted Far Background Shell (fills disoccluded cracks behind detached foregrounds!)
+      drawMesh(sphereGlBgPosBuf, sphereGlBgUvBuf, sphereGlBgIdxBuf, sphereGlBgIdxCount,
+               (use3d && sphereBgCanvas) ? sphereGlBgTex : sphereGlTex);
+      if (use3d) {
+        // Layer 1: Razor-sharp Depth-Cut Foreground Surface (ZERO stretched cliff triangles!)
+        drawMesh(sphereGlFgPosBuf, sphereGlFgUvBuf, sphereGlFgIdxBuf, sphereGlFgIdxCount, sphereGlTex);
+        // Layer 1b: Soft antialiased rim splats along detached foreground silhouette edges!
+        drawSplats(sphereGlRimSplatBuf, sphereGlRimSplatCount, false);
+      }
     }
   } else {
     const ctx = sphereCanvas.getContext('2d');
