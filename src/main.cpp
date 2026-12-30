@@ -724,37 +724,8 @@ static void triggerPartyHorn(uint32_t now, bool bounceHead) {
 }
 
 static void updateManualPosePress(uint32_t now) {
-    // Only sense manual head press-down when resting in Face/Viz/Combo/Xmas modes (never during Cam/Call/Globe/Sing/Joystick)
-    if (sScreenMode == 4 || sScreenMode == 5 || sScreenMode == 6 || sBleSingMode || sJoyActive || sAnimIdx < sAnimCount) {
-        sPoseMoveQuietUntilMs = now + 600;
-        return;
-    }
-    static uint32_t lastPollMs = 0;
-    if (now - lastPollMs < 125) return; // Gentle 8 Hz UART encoder poll
-    lastPollMs = now;
-
-    if (M5StackChan.Motion.isMoving()) {
-        sPoseMoveQuietUntilMs = now + 450;
-        return;
-    }
-
-    int16_t pitchNow = static_cast<int16_t>(M5StackChan.Motion.getCurrentYAngle());
-    if (!sPoseBaseInit || now < sPoseMoveQuietUntilMs) {
-        sPoseBasePitch = pitchNow;
-        sPoseBaseInit = true;
-        return;
-    }
-
-    // Detect gentle manual downward press (>= 10 deg drop from resting baseline!)
-    if ((sPoseBasePitch - pitchNow) >= 100 && now >= sPartyHornCooldownUntilMs) {
-        triggerPartyHorn(now, true);
-        return;
-    }
-
-    // Track slow manual repositioning upwards or small adjustments cleanly
-    if (abs(pitchNow - sPoseBasePitch) < 60 || pitchNow > sPoseBasePitch) {
-        sPoseBasePitch = static_cast<int16_t>(sPoseBasePitch * 0.85f + pitchNow * 0.15f);
-    }
+    // Disabled automatic press-down Party Horn so picking up, posing, or flashing StackChan stays completely silent!
+    (void)now;
 }
 
 static void updateJoystick() {
@@ -1666,7 +1637,10 @@ static void pollBleSerial(uint32_t now) {
 
         // Route OTA packets (0x4F) or any bytes while an OTA frame or session is active
         if (rxMode == RX_IDLE && (sBleOta.wantsBytes(now) || byteVal == BleOtaReceiver::kMagic)) {
-            // Immediately stop camera/AI tasks BEFORE BleOtaReceiver ACKs OTA_BEGIN so Core 0 & I2C are 100% idle!
+            // Immediately stop camera/AI tasks & cancel any pending sounds so flashing is completely silent!
+            sPartyHornPending = false;
+            sNoteCount = 0;
+            sNoteIdx = 0;
             if (sEyeGlobe.isActive())  sEyeGlobe.pauseForOta();
             if (sSecCam.isActive())    sSecCam.pauseForOta();
             if (sVideoCall.isActive()) sVideoCall.pauseForOta();
@@ -1882,11 +1856,10 @@ void setup() {
     xTaskCreatePinnedToCore(audioFeedTask, "audio_feed", 4096, nullptr, 2, nullptr, 0);
     sLastInteractionMs = millis();
 
-    // Gentle home pose & startup chime
+    // Silent home pose on startup (no boot boops!)
     M5StackChan.Motion.setAutoAngleSyncEnabled(false);
     M5StackChan.Motion.move(0, 220, 400);
-    playSoundPreset(SND_HAPPY);
-    setSpeech("StackChan v0.10.0", 3000);
+    setSpeech("StackChan v0.10.1", 3000);
 }
 
 void loop() {
